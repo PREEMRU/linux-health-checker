@@ -59,6 +59,7 @@ def release(tmp_path, monkeypatch):
     source = tmp_path / "release"
     source.mkdir()
     (source / "health.py").write_text("new")
+    (source / "config.toml").write_text("[cpu]\nwarning = 80\n")
     return source, target
 
 
@@ -81,6 +82,7 @@ def test_update(release, monkeypatch, outcomes, expected_versions, keep_backup):
         assert cwd == source
         assert timeout == 45
         versions.append(target.read_text())
+        assert target.with_name("config.toml").read_text() == "[cpu]\nwarning = 80\n"
         outcome = outcomes[len(versions) - 1]
         if isinstance(outcome, Exception):
             raise outcome
@@ -122,3 +124,12 @@ def test_missing_release(release):
     with pytest.raises(SystemExit, match="File not found"):
         update(source, target)
     assert target.read_text() == "old"
+
+
+def test_update_preserves_installed_config(release, monkeypatch):
+    source, target = release
+    config = target.with_name("config.toml")
+    config.write_text("[cpu]\nwarning = 50\n")
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: True)
+    update(source, target)
+    assert config.read_text() == "[cpu]\nwarning = 50\n"

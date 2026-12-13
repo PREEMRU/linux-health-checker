@@ -28,7 +28,7 @@ jobs:
             - name: Package application
               run: |
                 mkdir -p dist/linux-health-checker
-                cp health.py Makefile dist/linux-health-checker/
+                cp health.py config.toml Makefile dist/linux-health-checker/
                 cp -r deploy dist/linux-health-checker/
                 tar -czf dist/linux-health-checker.tar.gz -C dist linux-health-checker
 

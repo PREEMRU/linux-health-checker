@@ -6,16 +6,22 @@ import tempfile
 from pathlib import Path
 
 
-def replace_file(source_file, target_file):
+def replace_file(source_file, target_file, *, only_if_missing=False):
     target_dir = target_file.parent
 
-    fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".health.py.")
+    fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=f".{target_file.name}.")
     os.close(fd)
 
     try:
         shutil.copyfile(source_file, temp_path)
         Path(temp_path).chmod(0o644)
-        Path(temp_path).replace(target_file)
+        if only_if_missing:
+            try:
+                os.link(temp_path, target_file)
+            except FileExistsError:
+                pass
+        else:
+            Path(temp_path).replace(target_file)
     finally:
         Path(temp_path).unlink(missing_ok=True)
 
@@ -46,6 +52,10 @@ def update(release_dir, target_file):
 
     if not source_file.is_file():
         sys.exit(f"File not found: {source_file}")
+
+    config_file = target_file.with_name("config.toml")
+    if not config_file.exists() and not config_file.is_symlink():
+        replace_file(release_dir / config_file.name, config_file, only_if_missing=True)
 
     backup_dir = Path(tempfile.mkdtemp(prefix="health-checker-backup-"))
     backup_file = backup_dir / "health.py"

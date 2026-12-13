@@ -7,6 +7,7 @@ from unittest.mock import mock_open, patch
 import pytest
 
 from health import (
+    METRICS,
     check_service,
     get_cpu_usage,
     get_disk_usage,
@@ -137,6 +138,12 @@ def test_read_cpu_stats(fake_cpu, expected):
     mocked_open.assert_called_once_with("/proc/stat", "r")
     assert result == expected
 
+@pytest.fixture(autouse=True)
+def stable_resources(monkeypatch):
+    monkeypatch.setattr("health.get_swap_usage", lambda: 10)
+    monkeypatch.setattr("health.get_inode_usage", lambda _: 5)
+
+
 @pytest.mark.parametrize("output_format", ["text", "json"])
 @pytest.mark.parametrize("cpu, ram, disk, ssh, expected", [
     (10, 20, 30, True, 0),
@@ -168,19 +175,20 @@ def test_main(cpu, ram, disk, ssh, expected, output_format, capsys):
     assert captured.err == ""
     ssh_status = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}[ssh]
     if output_format == "json":
-        assert json.loads(captured.out) == {
-            "cpu": {"usage_percent": cpu, "status": get_status(cpu)},
-            "ram": {"usage_percent": ram, "status": get_status(ram)},
-            "disk": {"usage_percent": disk, "status": get_status(disk)},
-            "ssh": {"status": ssh_status},
-        }
+        report = json.loads(captured.out)
+        assert report["services"] == {"ssh": ssh_status}
+        assert report["ssh"] == {"status": ssh_status}
+        assert report["overall"] == ("OK", "WARNING", "CRITICAL", "UNKNOWN")[expected]
+        for name, usage in zip(METRICS, (cpu, ram, disk, 10, 5), strict=True):
+            assert report[name] == {"usage_percent": usage, "status": get_status(usage)}
     else:
         lines = ["=== SERVER HEALTH REPORT ==="]
         for field, usage in [("CPU", cpu), ("RAM", ram), ("Disk", disk)]:
             value = "N/A" if usage is None else f"{usage}%"
             lines.append(f"    {field + ':':8}{value} [{get_status(usage)}]")
-        lines.append(f"    SSH:    {ssh_status}")
-        assert captured.out == "\n".join(lines) + "\n"
+        lines.extend(["    Swap:   10% [OK]", "    Inodes: 5% [OK]",
+                      "=== SERVICES ===", f"    ssh: {ssh_status}", "=== OVERALL ==="])
+        assert all(line in captured.out.splitlines() for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -195,20 +203,25 @@ def test_main(cpu, ram, disk, ssh, expected, output_format, capsys):
 def test_custom_thresholds(usage, warning, critical, expected):
     assert get_status(usage, warning, critical) == expected
 
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    # CLI defaults should be independent of the operator's edited config.toml.
+    monkeypatch.setattr("health.__file__", str(tmp_path / "health.py"))
+    (tmp_path / "config.toml").write_text("")
+
+
 def test_parse_args_defaults():
     with patch("sys.argv", ["health.py"]):
         args = parse_args()
 
-    assert args.warning == 80
-    assert args.critical == 90
+    assert args.thresholds == dict.fromkeys(METRICS, (80, 90))
     assert args.format == "text"
 
 def test_parse_args_custom():
     with patch("sys.argv", ["health.py", "--warning", "60", "--critical", "80", "--format", "json"]):
         args = parse_args()
 
-    assert args.warning == 60
-    assert args.critical == 80
+    assert args.thresholds == dict.fromkeys(METRICS, (60, 80))
     assert args.format == "json"
 
 
@@ -261,14 +274,14 @@ def test_state_changes(tmp_path, monkeypatch, capsys):
         (99, 2, None),
         (20, 0, "CRITICAL"),
     ]:
-        monkeypatch.setattr("health.get_disk_usage", lambda usage=disk: usage)
+        monkeypatch.setattr("health.get_disk_usage", lambda _, usage=disk: usage)
         with pytest.raises(SystemExit) as exc:
             main(output_format="json", state_file=state)
 
         assert exc.value.code == exit_code
         captured = capsys.readouterr()
         report = json.loads(captured.out)
-        expected_statuses = {name: check["status"] for name, check in report.items()}
+        expected_statuses = {name: report[name]["status"] for name in (*METRICS, "ssh")}
         assert json.loads(state.read_text()) == expected_statuses
         if previous is None:
             assert captured.err == ""
@@ -293,7 +306,7 @@ def test_state_failure_preserves_file(failure, tmp_path, monkeypatch, capsys):
     state.write_text(contents)
     monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
     monkeypatch.setattr("health.get_memory_usage", lambda: 10)
-    monkeypatch.setattr("health.get_disk_usage", lambda: 95)
+    monkeypatch.setattr("health.get_disk_usage", lambda _: 95)
     monkeypatch.setattr("health.check_service", lambda _: True)
 
     if failure == "replace":
@@ -321,6 +334,56 @@ def test_parse_args_invalid():
         parse_args()
 
     assert exc.value.code == 2
+
+
+def test_config_applies_independent_thresholds(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "custom.toml"
+    config.write_text(
+        '[cpu]\nwarning = 40\ncritical = 60\n'
+        '[disk]\npath = "/var"\nwarning = 55\n'
+        '[ssh]\nunit = "sshd.service"\n'
+        '[report]\nformat = "json"\n'
+        '[state]\ntrack_status = true\n'
+    )
+    monkeypatch.delenv("LINUX_HEALTH_CHECKER_STATE_FILE", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["health.py", "--config", str(config)])
+    monkeypatch.setattr("health.get_cpu_usage", lambda: 50)
+    monkeypatch.setattr("health.get_memory_usage", lambda: 50)
+    args = parse_args()
+    with (
+        patch("health.get_disk_usage", return_value=60) as disk_usage,
+        patch("health.check_service", return_value=True) as check_ssh,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main(
+            output_format=args.format, state_file=args.state_file,
+            thresholds=args.thresholds, disk_path=args.disk_path, services=args.services,
+        )
+    assert exc.value.code == 1
+    disk_usage.assert_called_once_with("/var")
+    check_ssh.assert_called_once_with("sshd.service")
+    assert args.state_file.is_file()
+    report = json.loads(capsys.readouterr().out)
+    assert [report[name]["status"] for name in ("cpu", "ram", "disk")] == [
+        "WARNING", "OK", "WARNING",
+    ]
+
+
+@pytest.mark.parametrize("contents", [
+    None, "[", "cpu = 5", "[cpu]\nwarning = true", "[cpu]\nwarn = 50",
+    "[cpu]\nwarning = 95", '[disk]\npath = "var"', '[ssh]\nunit = ""',
+    '[report]\nformat = "yaml"',
+])
+def test_invalid_config(contents, tmp_path, monkeypatch, capsys):
+    config = tmp_path / "invalid.toml"
+    if contents is not None:
+        config.write_text(contents)
+    monkeypatch.setattr("sys.argv", ["health.py", "--config", str(config)])
+    with pytest.raises(SystemExit) as exc:
+        parse_args()
+    assert exc.value.code == 4
+    assert "could not load config" in capsys.readouterr().err
 
 @pytest.mark.parametrize("error", [
     OSError,

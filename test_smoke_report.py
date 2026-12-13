@@ -4,6 +4,21 @@ import pytest
 
 from deploy.check_smoke_report import check_report, read_runs
 
+
+def test_json_report_with_status_event():
+    report = {
+        "cpu": {"usage_percent": 12.5, "status": "OK"},
+        "ram": {"usage_percent": None, "status": "UNKNOWN"},
+        "disk": {"usage_percent": 99, "status": "CRITICAL"},
+        "ssh": {"status": "ACTIVE"},
+    }
+    event = {"event": "status_change", "check": "disk"}
+    check_report({}, {"run": [json.dumps(report), json.dumps(event)]})
+
+    report["disk"]["usage_percent"] = True
+    with pytest.raises(SystemExit, match="Invalid JSON report field: disk"):
+        check_report({}, {"run": [json.dumps(report)]})
+
 HEADER = "=== SERVER HEALTH REPORT ==="
 REPORT = [
     HEADER,
