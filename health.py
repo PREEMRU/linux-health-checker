@@ -74,7 +74,11 @@ def check_service(service_name: str) -> bool | None:
             capture_output=True, text=True, check=False, timeout=5
         )
 
-        return result.returncode == 0
+        if result.returncode == 0:
+            return True
+        if result.returncode == 3 and result.stdout.strip() in {"inactive", "failed"}:
+            return False
+        return None
     except (subprocess.TimeoutExpired, OSError):
         return None
 
@@ -129,6 +133,12 @@ def parse_args():
 
     return args
 
+def format_metric(usage: float | None, status: str) -> str:
+    if usage is None:
+        return "N/A [UNKNOWN]"
+    return f"{usage}% [{status}]"
+
+
 def main(warning=80, critical=90):
     cpu = get_cpu_usage()
     ram = get_memory_usage()
@@ -155,9 +165,9 @@ def main(warning=80, critical=90):
     overall_code = max(cpu_code, ram_code, disk_code, ssh_code)
 
     print(f'''=== SERVER HEALTH REPORT ===
-    CPU:    {cpu}% [{cpu_status}]
-    RAM:    {ram}% [{ram_status}]
-    Disk:   {disk}% [{disk_status}]
+    CPU:    {format_metric(cpu, cpu_status)}
+    RAM:    {format_metric(ram, ram_status)}
+    Disk:   {format_metric(disk, disk_status)}
     SSH:    {ssh_statuses[ssh_code]}''')
 
     sys.exit(overall_code)

@@ -1,3 +1,4 @@
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import mock_open, patch
 
@@ -38,24 +39,31 @@ def test_get_status(usage, expected):
 def test_get_exit_code(status, expected):
     assert get_exit_code(status) == expected
 
-@pytest.mark.parametrize("returncode, expected", [
-    (0, True),
-    (1, False),
-    (2, False),
-    (3, False)
+@pytest.mark.parametrize("returncode, output, expected", [
+    (0, "active\n", True),
+    (3, "inactive\n", False),
+    (3, "failed\n", False),
+    (3, "activating\n", None),
+    (4, "inactive\n", None),
+    (1, "", None),
 ])
-def test_check_service(returncode, expected):
-    with patch("health.subprocess.run") as mock_run:
+def test_check_service(returncode, output, expected):
+    result = subprocess.CompletedProcess([], returncode, stdout=output)
+    with patch("health.subprocess.run", return_value=result) as mock_run:
+        assert check_service("ssh") is expected
 
-        mock_run.return_value.returncode = returncode
-        result = check_service("ssh")
+    mock_run.assert_called_once_with(
+        ["systemctl", "is-active", "ssh"],
+        capture_output=True, text=True, check=False, timeout=5
+    )
 
-        mock_run.assert_called_once_with(
-            ["systemctl", "is-active", "ssh"],
-            capture_output=True, text=True, check=False, timeout=5
-        )
 
-        assert result is expected
+@pytest.mark.parametrize("error", [OSError(), subprocess.TimeoutExpired("systemctl", 5)])
+def test_check_service_error(error):
+    with patch("health.subprocess.run", side_effect=error):
+        assert check_service("ssh") is None
+
+
 @pytest.mark.parametrize("return_disk, expected", [
     (SimpleNamespace(total=1000, used=400), 40.0),
     (SimpleNamespace(total=2000, used=1500), 75.0),
@@ -133,6 +141,9 @@ def test_read_cpu_stats(fake_cpu, expected):
     (10, 20, 95, True, 2),
     (10, 20, 30, False, 2),
     (None, 20, 30, True, 3),
+    (0, None, 30, True, 3),
+    (10, 20, None, True, 3),
+    (10, 20, 30, None, 3),
     (10, 95, 30, True, 2),
 ])
 def test_main(cpu, ram, disk, ssh, expected, capsys):
@@ -148,13 +159,14 @@ def test_main(cpu, ram, disk, ssh, expected, capsys):
 
     captured = capsys.readouterr()
     assert "SERVER HEALTH REPORT" in captured.out
-    assert f"CPU:    {cpu}% [{get_status(cpu)}]" in captured.out
-    assert f"RAM:    {ram}% [{get_status(ram)}]" in captured.out
-    assert f"Disk:   {disk}% [{get_status(disk)}]" in captured.out
+    for field, usage in [("CPU", cpu), ("RAM", ram), ("Disk", disk)]:
+        value = "N/A" if usage is None else f"{usage}%"
+        assert f"{field + ':':8}{value} [{get_status(usage)}]" in captured.out
 
-    ssh_status = "ACTIVE" if ssh else "INACTIVE"
-    assert f"SSH:    {ssh_status}" in captured.out  
-    
+    ssh_status = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}[ssh]
+    assert f"SSH:    {ssh_status}" in captured.out
+
+
 @pytest.mark.parametrize(
     "usage, warning, critical, expected",
     [

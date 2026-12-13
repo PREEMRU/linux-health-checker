@@ -96,10 +96,9 @@ jobs:
 
             stat -c '%a %n' ~/.ssh ~/.ssh/known_hosts ~/.ssh/deploy_key
 
-        - name: Upload artifact
-          id: upload
+        - name: Upload and install artifact
           shell: bash
-          env: 
+          env:
             DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           run: |
             target="deploy@$DEPLOY_HOST"
@@ -110,26 +109,21 @@ jobs:
               -o StrictHostKeyChecking=yes
               -o ConnectTimeout=10
             )
-            
-            remote_dir=$(ssh "${ssh_opts[@]}" "$target" 'mktemp -d')
+
+            remote_dir=$(ssh "${ssh_opts[@]}" "$target" 'mktemp -d /tmp/linux-health-release.XXXXXXXXXX')
+            if [[ ! "$remote_dir" =~ ^/tmp/linux-health-release[.][a-zA-Z0-9]{10}$ ]]; then
+              echo "Unexpected release directory" >&2
+              exit 1
+            fi
+
+            cleanup_release() {
+              ssh "${ssh_opts[@]}" "$target" "rm -rf -- '$remote_dir'" ||
+                echo "::warning::Could not remove $remote_dir"
+            }
+            trap cleanup_release EXIT
+
             scp "${ssh_opts[@]}" dist/linux-health-checker.tar.gz dist/SHA256SUMS "$target:$remote_dir/"
-            printf 'remote_dir=%s\n' "$remote_dir" >> "$GITHUB_OUTPUT"
-
-        - name: Install artifact
-          env: 
-            DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-            REMOTE_DIR: ${{ steps.upload.outputs.remote_dir }}
-          shell: bash
-          run: |
-            test -n "$REMOTE_DIR"
-            target="deploy@$DEPLOY_HOST"
-
-            ssh_opts=(
-              -i "$HOME/.ssh/deploy_key"
-              -o IdentitiesOnly=yes
-              -o BatchMode=yes
-              -o StrictHostKeyChecking=yes
-              -o ConnectTimeout=10
-            )
-
-            ssh "${ssh_opts[@]}" "$target" "cd '$REMOTE_DIR' && sha256sum -c SHA256SUMS && tar -xzf linux-health-checker.tar.gz && python3 linux-health-checker/deploy/update.py linux-health-checker"
+            ssh "${ssh_opts[@]}" "$target" "cd '$remote_dir' &&
+              sha256sum -c SHA256SUMS &&
+              tar -xzf linux-health-checker.tar.gz &&
+              python3 linux-health-checker/deploy/update.py linux-health-checker"
