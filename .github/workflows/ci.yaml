@@ -29,8 +29,8 @@ jobs:
               run: |
                 mkdir -p dist/linux-health-checker
                 cp health.py config.toml Makefile dist/linux-health-checker/
-                cp -r deploy dist/linux-health-checker/
-                tar -czf dist/linux-health-checker.tar.gz -C dist linux-health-checker
+                cp -r checker deploy dist/linux-health-checker/
+                tar --exclude=__pycache__ --exclude='*.pyc' -czf dist/linux-health-checker.tar.gz -C dist linux-health-checker
 
             - name: Generate checksum
               run: |

@@ -1,36 +1,11 @@
+import argparse
+import fcntl
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-
-def replace_file(source_file, target_file, *, only_if_missing=False):
-    target_dir = target_file.parent
-
-    fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=f".{target_file.name}.")
-    os.close(fd)
-
-    try:
-        shutil.copyfile(source_file, temp_path)
-        Path(temp_path).chmod(0o644)
-        if only_if_missing:
-            try:
-                os.link(temp_path, target_file)
-            except FileExistsError:
-                pass
-        else:
-            Path(temp_path).replace(target_file)
-    finally:
-        Path(temp_path).unlink(missing_ok=True)
-
-
-def cleanup_backup(backup_dir):
-    try:
-        shutil.rmtree(backup_dir)
-    except OSError as exc:
-        print(f"Could not remove backup at {backup_dir}: {exc}", file=sys.stderr)
 
 
 def run_smoke_check(release_dir):
@@ -47,46 +22,105 @@ def run_smoke_check(release_dir):
     return result.returncode == 0
 
 
-def update(release_dir, target_file):
-    source_file = release_dir / "health.py"
+def publish_file(source, target):
+    if target.exists() or target.is_symlink():
+        return
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staged = Path(directory) / target.name
+        shutil.copyfile(source, staged)
+        staged.chmod(0o644)
+        try:
+            os.link(staged, target)
+        except FileExistsError:
+            pass
 
-    if not source_file.is_file():
-        sys.exit(f"File not found: {source_file}")
 
-    config_file = target_file.with_name("config.toml")
-    if not config_file.exists() and not config_file.is_symlink():
-        replace_file(release_dir / config_file.name, config_file, only_if_missing=True)
-
-    backup_dir = Path(tempfile.mkdtemp(prefix="health-checker-backup-"))
-    backup_file = backup_dir / "health.py"
+def stage_release(source, root, *, legacy=False):
+    releases = root / "releases"
+    releases.mkdir(mode=0o755, exist_ok=True)
+    release = Path(tempfile.mkdtemp(dir=releases, prefix="release-"))
     try:
-        shutil.copy2(target_file, backup_file)
-        replace_file(source_file, target_file)
+        shutil.copyfile(source / "health.py", release / "health.py")
+        if not legacy:
+            shutil.copytree(
+                source / "checker", release / "checker",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+        for path in release.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        (release / "config.toml").symlink_to("../../config.toml")
+        release.chmod(0o755)
     except OSError:
-        cleanup_backup(backup_dir)
+        shutil.rmtree(release)
         raise
+    return release
 
-    if run_smoke_check(release_dir):
-        cleanup_backup(backup_dir)
+
+def switch_link(link, target):
+    # Rename within one filesystem replaces the old link in one operation.
+    with tempfile.TemporaryDirectory(dir=link.parent) as directory:
+        staged = Path(directory) / link.name
+        staged.symlink_to(os.path.relpath(target, link.parent))
+        staged.replace(link)
+
+
+def activate_release(source, root, *, install=False):
+    entry = root / "health.py"
+    current = root / "current"
+    launcher = root / "run-release.py"
+    if install and (entry.exists() or entry.is_symlink()):
+        sys.exit(f"Application already installed at {entry}")
+    if not install and not entry.is_file():
+        sys.exit(f"Installed entry point not found: {entry}")
+    if entry.is_symlink() and os.readlink(entry) != launcher.name:
+        sys.exit(f"Unexpected installed entry point: {entry}")
+    if not (source / "health.py").is_file() or not (source / "checker/__init__.py").is_file():
+        sys.exit(f"Incomplete release at {source}: expected health.py and checker package")
+
+    candidate = stage_release(source, root)
+    publish_file(source / "config.toml", root / "config.toml")
+    publish_file(Path(__file__).with_name("launcher.py"), launcher)
+    if install:
+        switch_link(current, candidate)
+        switch_link(entry, launcher)
         return
 
-    print("Smoke check failed. Restoring previous version.", file=sys.stderr)
+    if entry.is_symlink():
+        previous = current.resolve(strict=True)
+    else:
+        # Keep the installed script runnable while introducing the stable symlink.
+        previous = stage_release(root, root, legacy=True)
+        switch_link(current, previous)
+        switch_link(entry, launcher)
+
+    switch_link(current, candidate)
+    if run_smoke_check(source):
+        return
+
+    print("Smoke check failed. Restoring previous release.", file=sys.stderr)
     try:
-        replace_file(backup_file, target_file)
+        switch_link(current, previous)
     except OSError as exc:
-        sys.exit(f"Rollback failed: {exc}. Backup kept at {backup_file}")
+        sys.exit(f"Rollback failed: {exc}. Previous release kept at {previous}")
+    if not run_smoke_check(source):
+        sys.exit(f"Previous release restored at {previous}, but its smoke check failed.")
+    sys.exit("Deployment failed. Previous release restored and verified.")
 
-    if not run_smoke_check(release_dir):
-        sys.exit(
-            "Deployment failed. Previous version restored, but its smoke check failed. "
-            f"Backup: {backup_file}"
-        )
 
-    cleanup_backup(backup_dir)
-    sys.exit("Deployment failed. Previous version restored and verified.")
+def update(source, root, *, install=False):
+    # A read-only descriptor also works for a lock created by the root installer.
+    lock_path = root / ".deploy.lock"
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDONLY, 0o644), "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        activate_release(source, root, install=install)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: update.py <release_dir>")
-    update(Path(sys.argv[1]), Path("/opt/linux-health-checker/health.py"))
+    parser = argparse.ArgumentParser(description="Install or activate a Linux Health Checker release")
+    parser.add_argument("release_dir", type=Path)
+    parser.add_argument("--install", action="store_true", help="initialize a new installation")
+    args = parser.parse_args()
+    try:
+        update(args.release_dir, Path("/opt/linux-health-checker"), install=args.install)
+    except OSError as exc:
+        sys.exit(f"Could not deploy release: {exc}")

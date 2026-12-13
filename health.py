@@ -1,157 +1,33 @@
 import argparse
 import fcntl
-import http.client
 import json
 import os
 import re
-import shutil
 import socket
-import subprocess
 import sys
 import tempfile
-import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from checker import METRICS
+from checker.checks.http import check_http
+from checker.checks.services import check_service
+from checker.metrics import (
+    get_cpu_usage,
+    get_disk_usage,
+    get_inode_usage,
+    get_load_average,
+    get_memory_usage,
+    get_swap_usage,
+    get_uptime,
+)
+from checker.reporting import render_report
+
 METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
 SERVICE_STATUS = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}
-METRICS = ("cpu", "ram", "disk", "swap", "inodes")
 
-
-def read_cpu_stats():
-    try:
-        with open('/proc/stat', 'r') as file:
-            line = file.readline()
-
-            values = [int(i) for i in line.split()[1:]]
-            return values
-    except (ValueError, OSError):
-        return None
-
-def get_cpu_usage():
-    first = read_cpu_stats()
-
-    if first is None: 
-        return None
-    
-    time.sleep(1)
-    second = read_cpu_stats()
-
-    if second is None:
-        return None
-
-    total_delta = sum(second[:8]) - sum(first[:8])
-    if total_delta == 0:
-        return None
-    
-    idle_delta = sum(second[3:5]) - sum(first[3:5])
-
-    return round(100 * (1 - idle_delta / total_delta), 2)
-
-def get_memory_usage():
-    memtotal = None
-    memav = None
-    try:
-        with open('/proc/meminfo', 'r') as file:
-
-            for line in file:
-                if line.startswith('MemTotal'):
-                    memtotal = int(line.split()[1])
-
-                if line.startswith('MemAvailable'):
-                    memav = int(line.split()[1])
-
-        if memav is None or memtotal is None or memtotal == 0:
-            return None
-        
-        return round(100 * (memtotal - memav) / memtotal, 2)
-    
-    except (ValueError, IndexError, OSError):
-        return None
-
-def get_disk_usage(path="/"):
-    try:
-        disk = shutil.disk_usage(path)
-
-        if disk.total == 0:
-            return None
-        
-        return round(100 * disk.used / disk.total, 2)
-    except OSError:
-        return None
-
-def get_uptime():
-    try:
-        return int(float(Path("/proc/uptime").read_text().split()[0]))
-    except (OSError, ValueError, IndexError, OverflowError):
-        return None
-
-
-def get_load_average():
-    try:
-        return list(os.getloadavg())
-    except OSError:
-        return None
-
-
-def get_swap_usage():
-    try:
-        values = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith(("SwapTotal:", "SwapFree:")):
-                key, value, *_ = line.split()
-                values[key] = int(value)
-        total, free = values["SwapTotal:"], values["SwapFree:"]
-        if not 0 <= free <= total:
-            return None
-        if total == 0:
-            return 0.0
-        return round(100 * (total - free) / total, 2)
-    except (OSError, ValueError, KeyError):
-        return None
-
-
-def get_inode_usage(path):
-    try:
-        stats = os.statvfs(path)
-        if not stats.f_files or not 0 <= stats.f_ffree <= stats.f_files:
-            return None
-        return round(100 * (stats.f_files - stats.f_ffree) / stats.f_files, 2)
-    except OSError:
-        return None
-
-
-def check_http(url, timeout):
-    target = urlsplit(url)
-    connection_type = (http.client.HTTPSConnection if target.scheme == "https"
-                       else http.client.HTTPConnection)
-    connection = connection_type(target.hostname, target.port, timeout=timeout)
-    try:
-        connection.request("GET", target.path or "/")
-        with connection.getresponse() as response:
-            return response.status
-    except (OSError, http.client.HTTPException, UnicodeError):
-        return None
-    finally:
-        connection.close()
-
-
-def check_service(service_name: str) -> bool | None:
-    try:
-        result = subprocess.run(
-            ['systemctl', 'is-active', service_name],
-            capture_output=True, text=True, check=False, timeout=5
-        )
-
-        if result.returncode == 0:
-            return True
-        if result.returncode == 3 and result.stdout.strip() in {"inactive", "failed"}:
-            return False
-        return None
-    except (subprocess.TimeoutExpired, OSError):
-        return None
 
 def get_status(usage: float | None,
                warning: float=80,
@@ -320,12 +196,6 @@ def parse_args():
 
     return args
 
-def format_metric(usage: float | None, status: str) -> str:
-    if usage is None:
-        return "N/A [UNKNOWN]"
-    return f"{usage}% [{status}]"
-
-
 def write_status_changes(state_file: Path, statuses: dict[str, str]) -> None:
     state_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file = state_file.with_name(state_file.name + ".lock")
@@ -380,40 +250,7 @@ def write_status_changes(state_file: Path, statuses: dict[str, str]) -> None:
                 }, ensure_ascii=False), file=sys.stderr)
 
 
-def print_text_report(report):
-    seconds = report["uptime_seconds"]
-    uptime = "N/A"
-    if seconds is not None:
-        days, remainder = divmod(seconds, 86400)
-        hours, remainder = divmod(remainder, 3600)
-        uptime = f"{days}d {hours}h {remainder // 60}m"
-    load = report["load_average"]
-    print("=== SERVER HEALTH REPORT ===")
-    print("    Hostname:", report["hostname"])
-    print("    Uptime:", uptime)
-    print("    Load:", " ".join(f"{n:.2f}" for n in load) if load else "N/A")
-    for name in METRICS:
-        field = report[name]
-        label = name.upper() if name in ("cpu", "ram") else name.title()
-        print(f"    {label + ':':8}{format_metric(field['usage_percent'], field['status'])}")
-    if report["services"]:
-        print("=== SERVICES ===")
-        for unit, status in report["services"].items():
-            print(f"    {unit}: {status}")
-    if report["http"]:
-        print("=== HTTP ===")
-        for name, result in report["http"].items():
-            print(f"    {name} {result['code'] or 'N/A'} [{result['status']}]")
-    print("=== OVERALL ===")
-    print("    Status:", report["overall"])
-
-
-def main(
-    warning=80, critical=90, *, output_format="text", state_file=None,
-    thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None,
-):
-    if services is None:
-        services = [ssh_unit]
+def collect_report(warning, critical, thresholds, disk_path, services, http_checks):
     if http_checks is None:
         http_checks = {"urls": {}, "timeout": 3}
     report = {
@@ -465,10 +302,19 @@ def main(
 
     overall_code = max(codes)
     report["overall"] = next(name for name, code in METRIC_EXIT_CODES.items() if code == overall_code)
-    if output_format == "json":
-        print(json.dumps(report, ensure_ascii=False))
-    else:
-        print_text_report(report)
+    return report, statuses, overall_code
+
+
+def main(
+    warning=80, critical=90, *, output_format="text", state_file=None,
+    thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None,
+):
+    if services is None:
+        services = [ssh_unit]
+    report, statuses, overall_code = collect_report(
+        warning, critical, thresholds, disk_path, services, http_checks,
+    )
+    print(render_report(report, output_format))
 
     if state_file is not None:
         try:

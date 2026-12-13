@@ -6,17 +6,19 @@ from unittest.mock import mock_open, patch
 
 import pytest
 
-from health import (
-    METRICS,
-    check_service,
+from checker.checks.services import check_service
+from checker.metrics import (
     get_cpu_usage,
     get_disk_usage,
-    get_exit_code,
     get_memory_usage,
+    read_cpu_stats,
+)
+from health import (
+    METRICS,
+    get_exit_code,
     get_status,
     main,
     parse_args,
-    read_cpu_stats,
 )
 
 
@@ -52,7 +54,7 @@ def test_get_exit_code(status, expected):
 ])
 def test_check_service(returncode, output, expected):
     result = subprocess.CompletedProcess([], returncode, stdout=output)
-    with patch("health.subprocess.run", return_value=result) as mock_run:
+    with patch("checker.checks.services.subprocess.run", return_value=result) as mock_run:
         assert check_service("ssh") is expected
 
     mock_run.assert_called_once_with(
@@ -63,7 +65,7 @@ def test_check_service(returncode, output, expected):
 
 @pytest.mark.parametrize("error", [OSError(), subprocess.TimeoutExpired("systemctl", 5)])
 def test_check_service_error(error):
-    with patch("health.subprocess.run", side_effect=error):
+    with patch("checker.checks.services.subprocess.run", side_effect=error):
         assert check_service("ssh") is None
 
 
@@ -73,7 +75,7 @@ def test_check_service_error(error):
     (SimpleNamespace(total=0, used=0), None)
 ])
 def test_get_disk_usage(return_disk, expected):
-    with patch("health.shutil.disk_usage", return_value=return_disk):
+    with patch("checker.metrics.shutil.disk_usage", return_value=return_disk):
         result = get_disk_usage()
 
     assert result == expected
@@ -92,8 +94,8 @@ def test_get_disk_usage(return_disk, expected):
 ])
 def test_get_cpu_usage(first, second, expected):
     with (
-        patch("health.read_cpu_stats", side_effect=[first, second]) as mock_stats,
-        patch("health.time.sleep"),
+        patch("checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_stats,
+        patch("checker.metrics.time.sleep"),
         ):
         result = get_cpu_usage()
 
@@ -401,8 +403,8 @@ def test_read_cpu_stats_errors(error):
 ])
 def test_get_cpu_usage_errors(first, second):
     with (
-        patch("health.read_cpu_stats", side_effect=[first, second]) as mock_read,
-        patch("health.time.sleep") as mock_sleep,
+        patch("checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_read,
+        patch("checker.metrics.time.sleep") as mock_sleep,
         ):
         result = get_cpu_usage()
 
@@ -437,7 +439,7 @@ def test_get_memory_usage_invalid_data(content):
     assert result is None
 
 def test_get_disk_usage_oserror():
-    with patch("health.shutil.disk_usage", side_effect=OSError):
+    with patch("checker.metrics.shutil.disk_usage", side_effect=OSError):
         result = get_disk_usage()
 
     assert result is None

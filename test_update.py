@@ -1,135 +1,174 @@
-import stat
+import os
 import subprocess
-from pathlib import Path
+import sys
 
 import pytest
 
-from deploy.update import replace_file, update
-
-
-def test_replace_file(tmp_path):
-    source_file = tmp_path / "new-health.py"
-    target_file = tmp_path / "health.py"
-
-    source_file.write_text("new")
-    target_file.write_text("old")
-    replace_file(source_file, target_file)
-
-    assert target_file.read_text() == "new"
-
-    file_mode = target_file.stat().st_mode
-    permissions = stat.S_IMODE(file_mode)
-
-    assert permissions == 0o644
-
-    tmp_list = list(tmp_path.glob(".health.py.*"))
-
-    assert tmp_list == []
-
-
-def test_copy_error(tmp_path, monkeypatch):
-    def fail_copy(source, target):
-        target_file = Path(target)
-        target_file.write_text("partial")
-        raise OSError("simulated copy error")
-
-    monkeypatch.setattr("deploy.update.shutil.copyfile", fail_copy)
-
-    source_file = tmp_path / "new-health.py"
-    target_file = tmp_path / "health.py"
-
-    source_file.write_text("new")
-    target_file.write_text("old")
-
-    with pytest.raises(OSError, match="simulated copy error"):
-        replace_file(source_file, target_file)
-
-    assert target_file.read_text() == "old"
-
-    tmp_list = list(tmp_path.glob(".health.py.*"))
-
-    assert tmp_list == []
+from deploy.update import stage_release, switch_link, update
 
 
 @pytest.fixture
-def release(tmp_path, monkeypatch):
-    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
-    target = tmp_path / "health.py"
-    target.write_text("old")
-    source = tmp_path / "release"
-    source.mkdir()
-    (source / "health.py").write_text("new")
-    (source / "config.toml").write_text("[cpu]\nwarning = 80\n")
-    return source, target
+def release(tmp_path):
+    root = tmp_path / "installed"
+    root.mkdir()
+    source = tmp_path / "artifact"
+    package = source / "checker"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "metrics.py").write_text("LABEL = 'new'\n")
+    (source / "config.toml").write_text("warning = 80\n")
+    (source / "health.py").write_text(
+        "from pathlib import Path\n"
+        "from checker.metrics import LABEL\n"
+        "print(LABEL, Path(__file__).resolve().with_name('config.toml').read_text().strip())\n"
+    )
+    return source, root
 
 
-@pytest.mark.parametrize(
-    "outcomes, expected_versions, keep_backup",
-    [
-        ([0], ["new"], False),
-        ([1, 0], ["new", "old"], False),
-        ([1, 1], ["new", "old"], True),
-        ([subprocess.TimeoutExpired("bash", 45), 0], ["new", "old"], False),
-        ([OSError("cannot start"), 0], ["new", "old"], False),
-    ],
-)
-def test_update(release, monkeypatch, outcomes, expected_versions, keep_backup):
-    source, target = release
+def launch(root):
+    return subprocess.check_output(
+        [sys.executable, "-B", str(root / "health.py")], cwd=root.parent, text=True,
+    ).strip()
+
+
+def test_install_and_upgrade(release, monkeypatch):
+    source, root = release
+    cache = source / "checker" / "__pycache__"
+    cache.mkdir()
+    (cache / "stale.pyc").write_bytes(b"cache")
+    update(source, root, install=True)
+    previous = (root / "current").resolve()
+    assert launch(root) == "new warning = 80"
+    assert os.readlink(root / "health.py") == "run-release.py"
+    assert not (previous / "checker/__pycache__").exists()
+
+    (root / "config.toml").write_text("warning = 55\n")
+    (source / "checker/metrics.py").write_text("LABEL = 'latest'\n")
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: True)
+    update(source, root)
+    assert launch(root) == "latest warning = 55"
+    assert (previous / "checker/metrics.py").read_text() == "LABEL = 'new'\n"
+
+
+@pytest.mark.parametrize("outcomes, restored_message", [
+    ([1, 0], "restored and verified"),
+    ([1, 1], "its smoke check failed"),
+    ([subprocess.TimeoutExpired("bash", 45), 0], "restored and verified"),
+    ([OSError("cannot start"), 0], "restored and verified"),
+])
+def test_legacy_migration_and_rollback(release, monkeypatch, outcomes, restored_message):
+    source, root = release
+    (root / "health.py").write_text("print('old')\n")
     versions = []
 
     def smoke(command, *, cwd, timeout, check):
         assert command == ["bash", "deploy/smoke_check.sh"]
         assert cwd == source
         assert timeout == 45
-        versions.append(target.read_text())
-        assert target.with_name("config.toml").read_text() == "[cpu]\nwarning = 80\n"
+        versions.append((root / "current").resolve())
         outcome = outcomes[len(versions) - 1]
         if isinstance(outcome, Exception):
             raise outcome
         return subprocess.CompletedProcess(command, outcome)
 
     monkeypatch.setattr(subprocess, "run", smoke)
-    if len(expected_versions) == 1:
-        update(source, target)
-    else:
-        with pytest.raises(SystemExit, match="Deployment failed"):
-            update(source, target)
+    with pytest.raises(SystemExit, match=restored_message):
+        update(source, root)
 
-    assert versions == expected_versions
-    assert target.read_text() == expected_versions[-1]
-    backups = list(target.parent.glob("health-checker-backup-*"))
-    assert len(backups) == int(keep_backup)
-    if keep_backup:
-        assert (backups[0] / "health.py").read_text() == "old"
+    monkeypatch.undo()
+    candidate, previous = versions
+    assert (candidate / "checker/metrics.py").is_file()
+    assert (root / "current").resolve() == previous
+    assert launch(root) == "old"
+    assert (root / "config.toml").read_text() == "warning = 80\n"
 
 
-def test_failed_restore_keeps_backup(release, monkeypatch):
-    source, target = release
+def test_failed_modular_upgrade_restores_previous_package(release, monkeypatch):
+    source, root = release
+    update(source, root, install=True)
+    previous = (root / "current").resolve()
+    (source / "checker/metrics.py").write_text("LABEL = 'broken'\n")
+    (root / "config.toml").write_text("warning = 42\n")
 
-    def fail_smoke(release_dir):
-        target.unlink()
-        target.mkdir()
+    outcomes = iter([("broken warning = 42", False), ("new warning = 42", True)])
+
+    def smoke(_):
+        expected, passed = next(outcomes)
+        assert launch(root) == expected
+        return passed
+
+    monkeypatch.setattr("deploy.update.run_smoke_check", smoke)
+    with pytest.raises(SystemExit, match="restored and verified"):
+        update(source, root)
+    assert (root / "current").resolve() == previous
+
+
+def test_failed_restore_keeps_previous_release(release, monkeypatch):
+    source, root = release
+    update(source, root, install=True)
+    previous = (root / "current").resolve()
+
+    def fail_smoke(_):
+        link = root / "current"
+        link.unlink()
+        link.mkdir()
         return False
 
     monkeypatch.setattr("deploy.update.run_smoke_check", fail_smoke)
     with pytest.raises(SystemExit, match="Rollback failed"):
-        update(source, target)
-    (backup,) = target.parent.glob("health-checker-backup-*/health.py")
-    assert backup.read_text() == "old"
+        update(source, root)
+    assert (previous / "checker/metrics.py").is_file()
 
 
-def test_missing_release(release):
-    source, target = release
+def test_reject_incomplete_artifact_before_migration(release):
+    source, root = release
+    entry = root / "health.py"
+    entry.write_text("original")
+    (source / "checker/__init__.py").unlink()
+    with pytest.raises(SystemExit, match="Incomplete release"):
+        update(source, root)
+    assert entry.read_text() == "original"
+    assert not entry.is_symlink()
+    assert not (root / "current").exists()
+
+
+def test_partial_staging_cleans_up(release):
+    source, root = release
     (source / "health.py").unlink()
-    with pytest.raises(SystemExit, match="File not found"):
-        update(source, target)
-    assert target.read_text() == "old"
+    with pytest.raises(FileNotFoundError):
+        stage_release(source, root)
+    assert not list((root / "releases").iterdir())
 
 
-def test_update_preserves_installed_config(release, monkeypatch):
-    source, target = release
-    config = target.with_name("config.toml")
-    config.write_text("[cpu]\nwarning = 50\n")
-    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: True)
-    update(source, target)
-    assert config.read_text() == "[cpu]\nwarning = 50\n"
+def test_link_switch_leaves_old_target_on_error(tmp_path):
+    old = tmp_path / "old"
+    old.mkdir()
+    current = tmp_path / "current"
+    switch_link(current, old)
+    assert current.resolve() == old
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    with pytest.raises(OSError):
+        switch_link(blocked, old)
+    assert blocked.is_dir() and not blocked.is_symlink()
+    assert current.resolve() == old
+
+
+def test_launcher_pins_release_before_exec(release, monkeypatch):
+    import runpy
+    from pathlib import Path
+
+    source, root = release
+    update(source, root, install=True)
+    previous = (root / "current").resolve()
+    candidate = stage_release(source, root)
+
+    def exec_after_switch(program, arguments):
+        switch_link(root / "current", candidate)
+        assert program == sys.executable
+        assert Path(arguments[2]) == previous / "health.py"
+        assert arguments[3:] == ["--format", "json"]
+
+    monkeypatch.setattr(os, "execv", exec_after_switch)
+    monkeypatch.setattr(sys, "argv", [str(root / "health.py"), "--format", "json"])
+    runpy.run_path(str(root / "health.py"), run_name="__main__")

@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pytest
 
 import health
+from checker import metrics
+from checker.checks.http import check_http
 from deploy.check_smoke_report import check_report
 
 
@@ -19,19 +21,19 @@ from deploy.check_smoke_report import check_report
 ])
 def test_swap(data, expected):
     with patch.object(Path, "read_text", return_value=data):
-        assert health.get_swap_usage() == expected
+        assert metrics.get_swap_usage() == expected
 
 
 def test_host_metrics():
-    with patch("health.os.statvfs", return_value=SimpleNamespace(f_files=100, f_ffree=15)):
-        assert health.get_inode_usage("/") == 85
-    with patch("health.os.statvfs", return_value=SimpleNamespace(f_files=0, f_ffree=0)):
-        assert health.get_inode_usage("/") is None
-    with patch("health.os.statvfs", side_effect=OSError), patch("health.os.getloadavg", side_effect=OSError):
-        assert health.get_inode_usage("/") is None
-        assert health.get_load_average() is None
+    with patch("checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=100, f_ffree=15)):
+        assert metrics.get_inode_usage("/") == 85
+    with patch("checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=0, f_ffree=0)):
+        assert metrics.get_inode_usage("/") is None
+    with patch("checker.metrics.os.statvfs", side_effect=OSError), patch("checker.metrics.os.getloadavg", side_effect=OSError):
+        assert metrics.get_inode_usage("/") is None
+        assert metrics.get_load_average() is None
     with patch.object(Path, "read_text", return_value=""):
-        assert health.get_uptime() is None
+        assert metrics.get_uptime() is None
 
 
 def test_local_http():
@@ -45,12 +47,12 @@ def test_local_http():
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            assert health.check_http(url + "/health", 2) == 200
-            assert health.check_http(url, 2) == 503
+            assert check_http(url + "/health", 2) == 200
+            assert check_http(url, 2) == 503
         finally:
             server.shutdown()
             thread.join()
-    assert health.check_http(url, 2) is None
+    assert check_http(url, 2) is None
 
 
 @pytest.mark.parametrize("data", [

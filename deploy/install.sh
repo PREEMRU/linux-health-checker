@@ -23,11 +23,11 @@ else
     echo "User created"
 fi
 
-if [[ ! -e /opt/linux-health-checker/config.toml && ! -L /opt/linux-health-checker/config.toml ]]; then
-    install -o root -g root -m 644 "$PROJECT_DIR/config.toml" /opt/linux-health-checker/config.toml
+if [[ ! -e /opt/linux-health-checker/health.py && ! -L /opt/linux-health-checker/health.py ]]; then
+    /usr/bin/python3 "$SCRIPT_DIR/update.py" --install "$PROJECT_DIR"
+else
+    echo "Application already installed"
 fi
-
-install -o root -g root -m 644 "$PROJECT_DIR/health.py" /opt/linux-health-checker/health.py
 
 install -o root -g root -m 644 \
     "$SCRIPT_DIR/linux-health-checker.service" \
