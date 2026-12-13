@@ -4,9 +4,9 @@ import time
 from pathlib import Path
 
 
-def read_cpu_stats():
+def read_cpu_stats(path="/proc/stat"):
     try:
-        with open("/proc/stat", "r") as file:
+        with open(path, "r") as file:
             line = file.readline()
 
             values = [int(i) for i in line.split()[1:]]
@@ -27,12 +27,16 @@ def get_cpu_usage():
     if second is None:
         return None
 
-    total_delta = sum(second[:8]) - sum(first[:8])
-    if total_delta == 0:
+    return calculate_cpu_usage(first, second)
+
+
+def calculate_cpu_usage(first, second):
+    if first is None or second is None or min(len(first), len(second)) < 4:
         return None
-
+    total_delta = sum(second[:8]) - sum(first[:8])
     idle_delta = sum(second[3:5]) - sum(first[3:5])
-
+    if total_delta <= 0 or not 0 <= idle_delta <= total_delta:
+        return None
     return round(100 * (1 - idle_delta / total_delta), 2)
 
 

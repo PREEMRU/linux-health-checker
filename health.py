@@ -12,7 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from checker import METRICS
+from checker.checks.cpu import diagnose_cpu
+from checker.checks.disk import diagnose_disk
 from checker.checks.http import check_http, diagnose_http, is_http_up
+from checker.checks.memory import diagnose_ram
 from checker.checks.services import check_service
 from checker.metrics import (
     get_cpu_usage,
@@ -23,7 +26,13 @@ from checker.metrics import (
     get_swap_usage,
     get_uptime,
 )
-from checker.reporting import render_http_diagnostic, render_report
+from checker.reporting import (
+    render_cpu_diagnostic,
+    render_disk_diagnostic,
+    render_http_diagnostic,
+    render_ram_diagnostic,
+    render_report,
+)
 
 METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
 SERVICE_STATUS = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}
@@ -156,10 +165,26 @@ def parse_args():
         help="Override the report format",
     )
 
-    parser.add_argument(
+    diagnostics = parser.add_mutually_exclusive_group()
+    diagnostics.add_argument(
         "--diagnose",
         metavar="NAME",
-        help="Diagnose a configured HTTP endpoint by name",
+        help="Diagnose a configured HTTP endpoint by name, disk, ram or cpu",
+    )
+    diagnostics.add_argument(
+        "--diagnose-disk",
+        action="store_true",
+        help="Diagnose the configured disk path",
+    )
+    diagnostics.add_argument(
+        "--diagnose-ram",
+        action="store_true",
+        help="Diagnose RAM, swap and process memory",
+    )
+    diagnostics.add_argument(
+        "--diagnose-cpu",
+        action="store_true",
+        help="Diagnose CPU load and rank processes",
     )
 
     parser.add_argument(
@@ -194,6 +219,13 @@ def parse_args():
     args.services = config["services"]
     args.http = config["http"]
     args.format = args.format or config["report"]["format"]
+    if args.diagnose not in args.http["urls"]:
+        args.diagnose_disk = args.diagnose_disk or args.diagnose == "disk"
+        args.diagnose_ram = args.diagnose_ram or args.diagnose == "ram"
+        args.diagnose_cpu = args.diagnose_cpu or args.diagnose == "cpu"
+    if args.diagnose_disk or args.diagnose_ram or args.diagnose_cpu:
+        return args
+
     if args.diagnose is not None:
         if args.diagnose not in args.http["urls"]:
             available = ", ".join(args.http["urls"]) or "(none)"
@@ -317,6 +349,15 @@ def collect_report(warning, critical, thresholds, disk_path, services, http_chec
     return report, statuses, overall_code
 
 
+def report_color_enabled(output_format):
+    return (
+        output_format == "pretty"
+        and sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.getenv("TERM") != "dumb"
+    )
+
+
 def main(
     warning=80, critical=90, *, output_format="text", state_file=None,
     thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None,
@@ -326,13 +367,7 @@ def main(
     report, statuses, overall_code = collect_report(
         warning, critical, thresholds, disk_path, services, http_checks,
     )
-    color = (
-        output_format == "pretty"
-        and sys.stdout.isatty()
-        and "NO_COLOR" not in os.environ
-        and os.getenv("TERM") != "dumb"
-    )
-    print(render_report(report, output_format, color=color))
+    print(render_report(report, output_format, color=report_color_enabled(output_format)))
 
     if state_file is not None:
         try:
@@ -343,8 +378,40 @@ def main(
     sys.exit(overall_code)
 
 
+def diagnose_resource(args):
+    try:
+        if args.diagnose_cpu:
+            resource = "CPU"
+            fields = (("cpu", "cpu"),)
+            renderer = render_cpu_diagnostic
+            diagnostic = diagnose_cpu()
+        elif args.diagnose_ram:
+            resource = "RAM"
+            fields = (("ram", "ram"), ("swap", "swap"))
+            renderer = render_ram_diagnostic
+            diagnostic = diagnose_ram()
+        else:
+            resource = "disk"
+            fields = (("space", "disk"), ("inodes", "inodes"))
+            renderer = render_disk_diagnostic
+            diagnostic = diagnose_disk(args.disk_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not diagnose {resource}: {exc}", file=sys.stderr)
+        return 3
+
+    for field, metric in fields:
+        result = diagnostic[field]
+        result["status"] = get_status(result["usage_percent"], *args.thresholds[metric])
+    code = max(get_exit_code(diagnostic[field]["status"]) for field, _ in fields)
+    print(renderer(diagnostic, args.format, color=report_color_enabled(args.format)))
+    return code
+
+
 if __name__ == '__main__':
     args = parse_args()
+    if args.diagnose_disk or args.diagnose_ram or args.diagnose_cpu:
+        sys.exit(diagnose_resource(args))
+
     if args.diagnose is not None:
         diagnostic = diagnose_http(args.http["urls"][args.diagnose], args.http["timeout"])
         print(render_http_diagnostic(args.diagnose, diagnostic, args.format))
