@@ -1,3 +1,4 @@
+import json
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import mock_open, patch
@@ -135,6 +136,7 @@ def test_read_cpu_stats(fake_cpu, expected):
     mocked_open.assert_called_once_with("/proc/stat", "r")
     assert result == expected
 
+@pytest.mark.parametrize("output_format", ["text", "json"])
 @pytest.mark.parametrize("cpu, ram, disk, ssh, expected", [
     (10, 20, 30, True, 0),
     (85, 20, 30, True, 1),
@@ -146,25 +148,38 @@ def test_read_cpu_stats(fake_cpu, expected):
     (10, 20, 30, None, 3),
     (10, 95, 30, True, 2),
 ])
-def test_main(cpu, ram, disk, ssh, expected, capsys):
+def test_main(cpu, ram, disk, ssh, expected, output_format, capsys):
     with (
         patch("health.get_cpu_usage", return_value=cpu),
         patch("health.get_memory_usage", return_value=ram),
         patch("health.get_disk_usage", return_value=disk),
-        patch("health.check_service", return_value=ssh),pytest.raises(SystemExit) as exc
+        patch("health.check_service", return_value=ssh),
+        pytest.raises(SystemExit) as exc,
     ):
-        main()
+        if output_format == "text":
+            main()
+        else:
+            main(output_format=output_format)
 
     assert exc.value.code == expected
 
     captured = capsys.readouterr()
-    assert "SERVER HEALTH REPORT" in captured.out
-    for field, usage in [("CPU", cpu), ("RAM", ram), ("Disk", disk)]:
-        value = "N/A" if usage is None else f"{usage}%"
-        assert f"{field + ':':8}{value} [{get_status(usage)}]" in captured.out
-
+    assert captured.err == ""
     ssh_status = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}[ssh]
-    assert f"SSH:    {ssh_status}" in captured.out
+    if output_format == "json":
+        assert json.loads(captured.out) == {
+            "cpu": {"usage_percent": cpu, "status": get_status(cpu)},
+            "ram": {"usage_percent": ram, "status": get_status(ram)},
+            "disk": {"usage_percent": disk, "status": get_status(disk)},
+            "ssh": {"status": ssh_status},
+        }
+    else:
+        lines = ["=== SERVER HEALTH REPORT ==="]
+        for field, usage in [("CPU", cpu), ("RAM", ram), ("Disk", disk)]:
+            value = "N/A" if usage is None else f"{usage}%"
+            lines.append(f"    {field + ':':8}{value} [{get_status(usage)}]")
+        lines.append(f"    SSH:    {ssh_status}")
+        assert captured.out == "\n".join(lines) + "\n"
 
 
 @pytest.mark.parametrize(
@@ -185,13 +200,26 @@ def test_parse_args_defaults():
 
     assert args.warning == 80
     assert args.critical == 90
+    assert args.format == "text"
 
 def test_parse_args_custom():
-    with patch("sys.argv", ["health.py", "--warning", "60", "--critical", "80"]):
+    with patch("sys.argv", ["health.py", "--warning", "60", "--critical", "80", "--format", "json"]):
         args = parse_args()
 
     assert args.warning == 60
     assert args.critical == 80
+    assert args.format == "json"
+
+
+def test_parse_args_invalid_format(capsys):
+    with (
+        patch("sys.argv", ["health.py", "--format", "yaml"]),
+        pytest.raises(SystemExit) as exc,
+    ):
+        parse_args()
+
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 def test_parse_args_invalid():
     with patch("sys.argv", [

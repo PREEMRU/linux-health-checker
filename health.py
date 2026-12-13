@@ -1,4 +1,5 @@
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,13 @@ def parse_args():
         help="Critical threshold (default: 90)"
     )
 
+    parser.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Report format (default: text)",
+    )
+
     args = parser.parse_args()
 
     if not (0 <= args.warning < args.critical <= 100):
@@ -139,7 +147,7 @@ def format_metric(usage: float | None, status: str) -> str:
     return f"{usage}% [{status}]"
 
 
-def main(warning=80, critical=90):
+def main(warning=80, critical=90, *, output_format="text"):
     cpu = get_cpu_usage()
     ram = get_memory_usage()
     disk = get_disk_usage()
@@ -160,19 +168,27 @@ def main(warning=80, critical=90):
     else:
         ssh_code = 2
 
-    ssh_statuses = {0: "ACTIVE", 3: "ERROR", 2: "INACTIVE"}
-    
+    ssh_status = {0: "ACTIVE", 3: "ERROR", 2: "INACTIVE"}[ssh_code]
+
     overall_code = max(cpu_code, ram_code, disk_code, ssh_code)
 
-    print(f'''=== SERVER HEALTH REPORT ===
+    if output_format == "json":
+        print(json.dumps({
+            "cpu": {"usage_percent": cpu, "status": cpu_status},
+            "ram": {"usage_percent": ram, "status": ram_status},
+            "disk": {"usage_percent": disk, "status": disk_status},
+            "ssh": {"status": ssh_status},
+        }))
+    else:
+        print(f'''=== SERVER HEALTH REPORT ===
     CPU:    {format_metric(cpu, cpu_status)}
     RAM:    {format_metric(ram, ram_status)}
     Disk:   {format_metric(disk, disk_status)}
-    SSH:    {ssh_statuses[ssh_code]}''')
+    SSH:    {ssh_status}''')
 
     sys.exit(overall_code)
 
 
 if __name__ == '__main__':
     args = parse_args()
-    main(args.warning, args.critical)
+    main(args.warning, args.critical, output_format=args.format)
