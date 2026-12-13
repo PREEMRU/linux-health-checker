@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from checker import METRICS
-from checker.checks.http import check_http
+from checker.checks.http import check_http, diagnose_http, is_http_up
 from checker.checks.services import check_service
 from checker.metrics import (
     get_cpu_usage,
@@ -23,7 +23,7 @@ from checker.metrics import (
     get_swap_usage,
     get_uptime,
 )
-from checker.reporting import render_report
+from checker.reporting import render_http_diagnostic, render_report
 
 METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
 SERVICE_STATUS = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}
@@ -152,8 +152,14 @@ def parse_args():
 
     parser.add_argument(
         "--format",
-        choices=("text", "json"),
+        choices=("text", "json", "pretty"),
         help="Override the report format",
+    )
+
+    parser.add_argument(
+        "--diagnose",
+        metavar="NAME",
+        help="Diagnose a configured HTTP endpoint by name",
     )
 
     parser.add_argument(
@@ -188,6 +194,12 @@ def parse_args():
     args.services = config["services"]
     args.http = config["http"]
     args.format = args.format or config["report"]["format"]
+    if args.diagnose is not None:
+        if args.diagnose not in args.http["urls"]:
+            available = ", ".join(args.http["urls"]) or "(none)"
+            parser.error(f"unknown HTTP check {args.diagnose!r}; configured checks: {available}")
+        return args
+
     if (args.track_status or config["state"]["track_status"]) and args.state_file is None:
         state_dir = Path(os.getenv("XDG_STATE_HOME") or "")
         if not state_dir.is_absolute():
@@ -294,7 +306,7 @@ def collect_report(warning, critical, thresholds, disk_path, services, http_chec
             codes.append({True: 0, False: 2, None: 3}[result])
         for name, task in endpoints.items():
             code = task.result()
-            up = code is not None and 200 <= code < 400
+            up = is_http_up(code)
             status = "UP" if up else "DOWN"
             report["http"][name] = {"status": status, "code": code}
             statuses[f"http:{name}"] = status
@@ -314,7 +326,13 @@ def main(
     report, statuses, overall_code = collect_report(
         warning, critical, thresholds, disk_path, services, http_checks,
     )
-    print(render_report(report, output_format))
+    color = (
+        output_format == "pretty"
+        and sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.getenv("TERM") != "dumb"
+    )
+    print(render_report(report, output_format, color=color))
 
     if state_file is not None:
         try:
@@ -327,6 +345,11 @@ def main(
 
 if __name__ == '__main__':
     args = parse_args()
+    if args.diagnose is not None:
+        diagnostic = diagnose_http(args.http["urls"][args.diagnose], args.http["timeout"])
+        print(render_http_diagnostic(args.diagnose, diagnostic, args.format))
+        sys.exit(0 if diagnostic["status"] == "UP" else 2)
+
     main(
         output_format=args.format,
         state_file=args.state_file,
