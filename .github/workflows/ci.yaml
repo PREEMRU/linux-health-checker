@@ -48,6 +48,9 @@ jobs:
 
     deploy:
       needs: test
+      concurrency:
+        group: deploy-ubuntu-lab
+        cancel-in-progress: false
       if: github.ref == 'refs/heads/main'
       runs-on: ubuntu-latest
 

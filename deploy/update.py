@@ -19,22 +19,33 @@ def replace_file(source_file, target_file):
     finally:
         Path(temp_path).unlink(missing_ok=True)
 
+
 def cleanup_backup(backup_dir):
     try:
         shutil.rmtree(backup_dir)
     except OSError as exc:
         print(f"Could not remove backup at {backup_dir}: {exc}", file=sys.stderr)
 
-def main():
-    if len(sys.argv) != 2:
-        sys.exit("Usage: update.py <release_dir>")
 
-    source_file = Path(sys.argv[1]) / "health.py"
+def run_smoke_check(release_dir):
+    try:
+        result = subprocess.run(
+            ["bash", "deploy/smoke_check.sh"],
+            cwd=release_dir,
+            timeout=45,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"Smoke check failed: {exc}", file=sys.stderr)
+        return False
+    return result.returncode == 0
+
+
+def update(release_dir, target_file):
+    source_file = release_dir / "health.py"
 
     if not source_file.is_file():
-        sys.exit(f'File not found: {source_file}')
-
-    target_file = Path('/opt/linux-health-checker/health.py')
+        sys.exit(f"File not found: {source_file}")
 
     backup_dir = Path(tempfile.mkdtemp(prefix="health-checker-backup-"))
     backup_file = backup_dir / "health.py"
@@ -45,44 +56,27 @@ def main():
         cleanup_backup(backup_dir)
         raise
 
+    if run_smoke_check(release_dir):
+        cleanup_backup(backup_dir)
+        return
+
+    print("Smoke check failed. Restoring previous version.", file=sys.stderr)
     try:
-        smoke_result = subprocess.run(
-            ["bash", "deploy/smoke_check.sh"],
-            cwd=source_file.parent,
-            check=False,
-            )
-        smoke_passed = smoke_result.returncode == 0
+        replace_file(backup_file, target_file)
     except OSError as exc:
-        print(f"Could not start smoke check: {exc}", file=sys.stderr)
-        smoke_passed = False
-        
+        sys.exit(f"Rollback failed: {exc}. Backup kept at {backup_file}")
 
-    if not smoke_passed:
-        try:
-            replace_file(backup_file, target_file)
-        except OSError as exc:
-            sys.exit(f"Rollback failed: {exc}. Backup kept at {backup_file}")
-
-        try:
-            rollback_result = subprocess.run(
-                ["bash", "deploy/smoke_check.sh"],
-                cwd=source_file.parent,
-                check=False,
-            )
-        except OSError as exc:
-            sys.exit(
-                f"Deployment failed. Previous version restored, "
-                f"but its smoke check could not start: {exc}. "
-                f"Backup kept at {backup_file}"
-            )
-
-        if rollback_result.returncode == 0:
-            cleanup_backup(backup_dir)
-            sys.exit("Deployment failed. Previous version restored and verified.")
-        else:
-            sys.exit(f"Deployment failed. Previous version restored, but its smoke check failed. Backup: {backup_file}")
+    if not run_smoke_check(release_dir):
+        sys.exit(
+            "Deployment failed. Previous version restored, but its smoke check failed. "
+            f"Backup: {backup_file}"
+        )
 
     cleanup_backup(backup_dir)
+    sys.exit("Deployment failed. Previous version restored and verified.")
+
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2:
+        sys.exit("Usage: update.py <release_dir>")
+    update(Path(sys.argv[1]), Path("/opt/linux-health-checker/health.py"))

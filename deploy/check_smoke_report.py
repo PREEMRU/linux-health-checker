@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 
 
@@ -21,25 +22,44 @@ def read_runs(path):
 
     return runs
 
-if len(sys.argv) != 3:
-    sys.exit("Usage: check_smoke_report.py <before.json> <after.json>")
 
-dict_before = read_runs(sys.argv[1])
-dict_after = read_runs(sys.argv[2])
+def valid_metric(value):
+    # Older releases print None% when a metric is unavailable.
+    if value in {"None% [UNKNOWN]", "N/A [UNKNOWN]"}:
+        return True
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)% \[(OK|WARNING|CRITICAL)\]", value)
+    return match is not None and float(match[1]) <= 100
 
-diff = dict_after.keys() - dict_before.keys()
 
-if len(diff) != 1:
-    sys.exit(1)
+def check_report(before, after):
+    new_ids = after.keys() - before.keys()
+    if len(new_ids) != 1:
+        sys.exit(f"Expected one new service invocation, found {len(new_ids)}")
 
-new_launch = dict_after[next(iter(diff))]
+    lines = after[next(iter(new_ids))]
+    if "=== SERVER HEALTH REPORT ===" not in lines:
+        sys.exit("Missing report header")
 
-if "=== SERVER HEALTH REPORT ===" not in new_launch:
-    sys.exit("Missing report header")
+    for field in ("SSH:", "CPU:", "RAM:", "Disk:"):
+        values = [
+            line.strip().removeprefix(field).strip()
+            for line in lines
+            if line.lstrip().startswith(field)
+        ]
+        if not values:
+            sys.exit(f"Missing report field: {field}")
+        if len(values) > 1:
+            sys.exit(f"Duplicate report field: {field}")
+        value = values[0]
+        if field == "SSH:":
+            valid = value in {"ACTIVE", "INACTIVE", "ERROR"}
+        else:
+            valid = valid_metric(value)
+        if not valid:
+            sys.exit(f"Invalid report field: {field}")
 
-report_lines = [line.lstrip() for line in new_launch]
-stats_lines = ["SSH:", "CPU:", "RAM:", "Disk:"]
 
-for stat in stats_lines:
-    if not any(line.startswith(stat) for line in report_lines):
-        sys.exit(f"Missing report field: {stat}")
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("Usage: check_smoke_report.py <before.json> <after.json>")
+    check_report(read_runs(sys.argv[1]), read_runs(sys.argv[2]))
