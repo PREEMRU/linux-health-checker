@@ -225,6 +225,7 @@ def test_parse_args_invalid_format(capsys):
 
 @pytest.mark.parametrize("cli_args, expected", [
     ([], "timer.json"),
+    (["--track-status"], "timer.json"),
     (["--state-file", "manual.json"], "manual.json"),
 ])
 def test_state_file_from_env_or_cli(cli_args, expected, monkeypatch):
@@ -233,8 +234,23 @@ def test_state_file_from_env_or_cli(cli_args, expected, monkeypatch):
     assert parse_args().state_file == Path(expected)
 
 
+def test_track_status_uses_default_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("LINUX_HEALTH_CHECKER_STATE_FILE", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    monkeypatch.setattr("sys.argv", ["health.py"])
+    assert parse_args().state_file is None
+
+    monkeypatch.setattr("sys.argv", ["health.py", "--track-status"])
+    assert parse_args().state_file == tmp_path / ".local/state/linux-health-checker/status.json"
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    assert parse_args().state_file == tmp_path / "xdg/linux-health-checker/status.json"
+
+
 def test_state_changes(tmp_path, monkeypatch, capsys):
-    state = tmp_path / "status.json"
+    state = tmp_path / "state" / "status.json"
     monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
     monkeypatch.setattr("health.get_memory_usage", lambda: 10)
     monkeypatch.setattr("health.check_service", lambda _: True)

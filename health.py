@@ -133,6 +133,12 @@ def parse_args():
     )
 
     parser.add_argument(
+        "--track-status",
+        action="store_true",
+        help="Track status changes using the default state file",
+    )
+
+    parser.add_argument(
         "--state-file",
         type=Path,
         default=os.getenv("LINUX_HEALTH_CHECKER_STATE_FILE") or None,
@@ -146,6 +152,12 @@ def parse_args():
             "Thresholds must satisfy: 0 <= warning < critical <= 100"
         )
 
+    if args.track_status and args.state_file is None:
+        state_dir = Path(os.getenv("XDG_STATE_HOME") or "")
+        if not state_dir.is_absolute():
+            state_dir = Path.home() / ".local" / "state"
+        args.state_file = state_dir / "linux-health-checker" / "status.json"
+
     return args
 
 def format_metric(usage: float | None, status: str) -> str:
@@ -155,6 +167,7 @@ def format_metric(usage: float | None, status: str) -> str:
 
 
 def write_status_changes(state_file: Path, statuses: dict[str, str]) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file = state_file.with_name(state_file.name + ".lock")
     with lock_file.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

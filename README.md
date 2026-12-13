@@ -54,7 +54,15 @@ make lint
 
 ## События при смене состояния
 
-Для локальной проверки можно сохранить статусы между запусками.
+Для ручных запусков включите отслеживание статусов.
+
+```bash
+uv run health.py --track-status
+```
+
+Файл состояния создаётся автоматически в `${XDG_STATE_HOME}/linux-health-checker/status.json` или, если `XDG_STATE_HOME` не задан, в `~/.local/state/linux-health-checker/status.json`. Явный `--state-file` или путь из `LINUX_HEALTH_CHECKER_STATE_FILE` имеет приоритет над автоматическим выбором.
+
+Чтобы проверить смену статусов с другими порогами, можно создать отдельную историю.
 
 ```bash
 state_dir=$(mktemp -d)
