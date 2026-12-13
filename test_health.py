@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import mock_open, patch
 
@@ -220,6 +221,80 @@ def test_parse_args_invalid_format(capsys):
 
     assert exc.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cli_args, expected", [
+    ([], "timer.json"),
+    (["--state-file", "manual.json"], "manual.json"),
+])
+def test_state_file_from_env_or_cli(cli_args, expected, monkeypatch):
+    monkeypatch.setenv("LINUX_HEALTH_CHECKER_STATE_FILE", "timer.json")
+    monkeypatch.setattr("sys.argv", ["health.py", *cli_args])
+    assert parse_args().state_file == Path(expected)
+
+
+def test_state_changes(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "status.json"
+    monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
+    monkeypatch.setattr("health.get_memory_usage", lambda: 10)
+    monkeypatch.setattr("health.check_service", lambda _: True)
+
+    for disk, exit_code, previous in [
+        (20, 0, None),
+        (95, 2, "OK"),
+        (99, 2, None),
+        (20, 0, "CRITICAL"),
+    ]:
+        monkeypatch.setattr("health.get_disk_usage", lambda usage=disk: usage)
+        with pytest.raises(SystemExit) as exc:
+            main(output_format="json", state_file=state)
+
+        assert exc.value.code == exit_code
+        captured = capsys.readouterr()
+        report = json.loads(captured.out)
+        expected_statuses = {name: check["status"] for name, check in report.items()}
+        assert json.loads(state.read_text()) == expected_statuses
+        if previous is None:
+            assert captured.err == ""
+        else:
+            assert json.loads(captured.err) == {
+                "event": "status_change",
+                "check": "disk",
+                "previous": previous,
+                "current": expected_statuses["disk"],
+            }
+
+
+@pytest.mark.parametrize("failure", ["invalid_json", "missing_fields", "invalid_status", "replace"])
+def test_state_failure_preserves_file(failure, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "status.json"
+    contents = {
+        "invalid_json": "{",
+        "missing_fields": "{}",
+        "invalid_status": '{"cpu": "BAD", "ram": "OK", "disk": "OK", "ssh": "ACTIVE"}',
+        "replace": '{"cpu": "OK", "ram": "OK", "disk": "OK", "ssh": "ACTIVE"}',
+    }[failure]
+    state.write_text(contents)
+    monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
+    monkeypatch.setattr("health.get_memory_usage", lambda: 10)
+    monkeypatch.setattr("health.get_disk_usage", lambda: 95)
+    monkeypatch.setattr("health.check_service", lambda _: True)
+
+    if failure == "replace":
+        def fail_replace(self, target):
+            raise OSError("replacement failed")
+
+        monkeypatch.setattr(Path, "replace", fail_replace)
+
+    with pytest.raises(SystemExit) as exc:
+        main(output_format="json", state_file=state)
+
+    assert exc.value.code == 4
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["disk"]["status"] == "CRITICAL"
+    assert "Could not update state" in captured.err
+    assert state.read_text() == contents
+    assert not list(tmp_path.glob(".status.json.*"))
 
 def test_parse_args_invalid():
     with patch("sys.argv", [

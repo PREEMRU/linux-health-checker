@@ -1,9 +1,16 @@
 import argparse
+import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
+
+METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
+SSH_STATUS_BY_CODE = {0: "ACTIVE", 3: "ERROR", 2: "INACTIVE"}
 
 
 def read_cpu_stats():
@@ -97,14 +104,7 @@ def get_status(usage: float | None,
         return "OK"
 
 def get_exit_code(status: str) -> int:
-    stats = {
-        "OK": 0,
-        "WARNING": 1,
-        "CRITICAL": 2,
-        "UNKNOWN": 3
-    }
-
-    return stats[status]
+    return METRIC_EXIT_CODES[status]
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -132,6 +132,13 @@ def parse_args():
         help="Report format (default: text)",
     )
 
+    parser.add_argument(
+        "--state-file",
+        type=Path,
+        default=os.getenv("LINUX_HEALTH_CHECKER_STATE_FILE") or None,
+        help="Save statuses and write status changes to stderr",
+    )
+
     args = parser.parse_args()
 
     if not (0 <= args.warning < args.critical <= 100):
@@ -147,7 +154,53 @@ def format_metric(usage: float | None, status: str) -> str:
     return f"{usage}% [{status}]"
 
 
-def main(warning=80, critical=90, *, output_format="text"):
+def write_status_changes(state_file: Path, statuses: dict[str, str]) -> None:
+    lock_file = state_file.with_name(state_file.name + ".lock")
+    with lock_file.open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            previous = json.loads(state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            previous = None
+        else:
+            if not isinstance(previous, dict) or previous.keys() != statuses.keys():
+                raise ValueError("invalid state fields")
+            for name, status in previous.items():
+                allowed = SSH_STATUS_BY_CODE.values() if name == "ssh" else METRIC_EXIT_CODES
+                if not isinstance(status, str) or status not in allowed:
+                    raise ValueError(f"invalid saved status for {name}")
+
+        if previous == statuses:
+            return
+
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=state_file.parent,
+                prefix=f".{state_file.name}.", delete=False,
+            ) as file:
+                temp_path = Path(file.name)
+                json.dump(statuses, file)
+                file.write("\n")
+            temp_path.replace(state_file)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+        if previous is None:
+            return
+
+        for name, current in statuses.items():
+            if previous[name] != current:
+                print(json.dumps({
+                    "event": "status_change",
+                    "check": name,
+                    "previous": previous[name],
+                    "current": current,
+                }), file=sys.stderr)
+
+
+def main(warning=80, critical=90, *, output_format="text", state_file=None):
     cpu = get_cpu_usage()
     ram = get_memory_usage()
     disk = get_disk_usage()
@@ -168,7 +221,7 @@ def main(warning=80, critical=90, *, output_format="text"):
     else:
         ssh_code = 2
 
-    ssh_status = {0: "ACTIVE", 3: "ERROR", 2: "INACTIVE"}[ssh_code]
+    ssh_status = SSH_STATUS_BY_CODE[ssh_code]
 
     overall_code = max(cpu_code, ram_code, disk_code, ssh_code)
 
@@ -186,9 +239,21 @@ def main(warning=80, critical=90, *, output_format="text"):
     Disk:   {format_metric(disk, disk_status)}
     SSH:    {ssh_status}''')
 
+    if state_file is not None:
+        try:
+            write_status_changes(state_file, {
+                "cpu": cpu_status,
+                "ram": ram_status,
+                "disk": disk_status,
+                "ssh": ssh_status,
+            })
+        except (OSError, ValueError) as exc:
+            print(f"Could not update state {state_file}: {exc}", file=sys.stderr)
+            sys.exit(4)
+
     sys.exit(overall_code)
 
 
 if __name__ == '__main__':
     args = parse_args()
-    main(args.warning, args.critical, output_format=args.format)
+    main(args.warning, args.critical, output_format=args.format, state_file=args.state_file)

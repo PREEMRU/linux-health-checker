@@ -52,6 +52,34 @@ make lint
 
 `make test` запускает pytest, `make coverage` требует как минимум 90% общего покрытия `health.py` и Python-кода в `deploy/`, а `make lint` запускает Ruff. Тесты проверяют расчёт метрик, пороги и запись отчёта, формат smoke-отчёта и откат при сбое или таймауте.
 
+## События при смене состояния
+
+Для локальной проверки можно сохранить статусы между запусками.
+
+```bash
+state_dir=$(mktemp -d)
+uv run health.py --format json --state-file "$state_dir/status.json"
+uv run health.py --format json --state-file "$state_dir/status.json" --warning 0 --critical 1
+uv run health.py --format json --state-file "$state_dir/status.json"
+```
+
+Первый запуск сохраняет исходные статусы CPU, RAM, диска и SSH. Каждый следующий запуск пишет по одному JSON-событию в stderr для изменившегося статуса. Например, изменение `OK → CRITICAL` означает проблему, а `CRITICAL → OK` — восстановление. Повтор того же статуса события не создаёт. Отчёт по-прежнему выводится в stdout. Коды `0–3` отражают состояние ВМ, код `4` означает ошибку чтения или записи состояния.
+
+Чтобы включить события для таймера, выполните `sudo systemctl edit linux-health-checker.service` и добавьте настройки ниже. systemd создаст каталог состояния с доступом для пользователя `health-checker`.
+
+```ini
+[Service]
+StateDirectory=linux-health-checker
+StateDirectoryMode=0750
+Environment=LINUX_HEALTH_CHECKER_STATE_FILE=/var/lib/linux-health-checker/status.json
+```
+
+Проверить события после очередных запусков таймера можно через journal.
+
+```bash
+sudo journalctl -u linux-health-checker.service -b -o cat --grep '"event": "status_change"'
+```
+
 ## Как устроен деплой
 
 Workflow [CI](.github/workflows/ci.yaml) запускается при пуше. Задача деплоя выполняется только в `main` после успешного завершения задачи проверок. Группа `deploy-ubuntu-lab` разрешает только один активный деплой из Actions.
