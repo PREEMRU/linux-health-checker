@@ -40,6 +40,7 @@ jobs:
               run: |
                 mkdir -p dist/linux-health-checker
                 cp -r src deploy dist/linux-health-checker/
+                printf '%s\n' "$GITHUB_SHA" > dist/linux-health-checker/REVISION
                 tar --exclude=__pycache__ --exclude='*.pyc' -czf dist/linux-health-checker.tar.gz -C dist linux-health-checker
 
             - name: Generate checksum

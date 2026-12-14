@@ -87,8 +87,10 @@ def test_legacy_migration_and_rollback(release, monkeypatch, outcomes, restored_
 
 def test_failed_modular_upgrade_restores_previous_package(release, monkeypatch):
     source, root = release
+    (source / "REVISION").write_text("a" * 40 + "\n")
     update(source, root, install=True)
     previous = (root / "current").resolve()
+    (source / "REVISION").write_text("b" * 40 + "\n")
     (source / "src/linux_health_checker/metrics.py").write_text("LABEL = 'broken'\n")
     (root / "config.toml").write_text("warning = 42\n")
 
@@ -103,6 +105,24 @@ def test_failed_modular_upgrade_restores_previous_package(release, monkeypatch):
     with pytest.raises(SystemExit, match="restored and verified"):
         update(source, root)
     assert (root / "current").resolve() == previous
+    assert (root / "current/REVISION").read_text().strip() == "a" * 40
+
+
+def test_revision_guard_keeps_current_release(release, monkeypatch):
+    source, root = release
+    revision = source / "REVISION"
+    revision.write_text("a" * 40 + "\n")
+    update(source, root, install=True)
+    current = (root / "current").resolve()
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: pytest.fail("unexpected smoke check"))
+
+    update(source, root)
+    assert list((root / "releases").iterdir()) == [current]
+
+    revision.write_text("b" * 40 + "\n")
+    with pytest.raises(SystemExit, match="active release changed"):
+        update(source, root, expected_current=root / "releases/other")
+    assert (root / "current").resolve() == current
 
 
 def test_failed_restore_keeps_previous_release(release, monkeypatch):

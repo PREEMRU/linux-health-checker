@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for Linux Health Checker updates every hour
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1h
+Unit=linux-health-checker-updates.service
+
+[Install]
+WantedBy=timers.target

@@ -21,12 +21,19 @@ project_dir="$(dirname "$script_dir")"
 app_dir=/opt/linux-health-checker
 entry="$app_dir/health.py"
 cli_source="$script_dir/lhc"
-cli_entry="$app_dir/lhc"
+tools_dir=/usr/local/lib/linux-health-checker
+cli_entry="$tools_dir/lhc"
 cli_link=/usr/local/bin/lhc
 service=linux-health-checker.service
 timer=linux-health-checker.timer
+smoke_service=linux-health-checker-smoke.service
+update_service=linux-health-checker-updates.service
+update_timer=linux-health-checker-updates.timer
+unit_dir=/etc/systemd/system
 
-for file in "$script_dir/update.py" "$script_dir/launcher.py" "$cli_source" "$script_dir/$service" "$script_dir/$timer"; do
+for file in "$script_dir/update.py" "$script_dir/launcher.py" "$cli_source" "$script_dir/manage_update.py" \
+    "$script_dir/$service" "$script_dir/$timer" "$script_dir/$smoke_service" \
+    "$script_dir/$update_service" "$script_dir/$update_timer"; do
     [[ -f "$file" ]] || fail "Missing $file. Extract the full project archive."
 done
 
@@ -34,7 +41,8 @@ if [[ ! -f "$entry" && ( -e "$entry" || -L "$entry" ) ]]; then
     fail "Invalid installed entry point: $entry."
 fi
 
-if [[ ( -e "$cli_link" || -L "$cli_link" ) && "$(readlink "$cli_link")" != "$cli_entry" ]]; then
+linked_cli="$(readlink "$cli_link" || true)"
+if [[ ( -e "$cli_link" || -L "$cli_link" ) && "$linked_cli" != "$cli_entry" && "$linked_cli" != "$app_dir/lhc" ]]; then
     fail "$cli_link already belongs to another installation."
 fi
 
@@ -42,14 +50,22 @@ if ! id health-checker &>/dev/null; then
     useradd --system --no-create-home --shell /usr/sbin/nologin health-checker
 fi
 
-if [[ -f "$entry" ]]; then
-    echo "Using the installed release."
-else
-    mkdir -p "$app_dir"
-    "$python" "$script_dir/update.py" --install "$project_dir"
+if [[ ! -e "$unit_dir/$smoke_service" && ! -L "$unit_dir/$smoke_service" ]]; then
+    install -o root -g root -m 644 "$script_dir/$smoke_service" "$unit_dir/$smoke_service"
 fi
 
-install -o root -g root -m 644 -t /etc/systemd/system "$script_dir/$service" "$script_dir/$timer"
+if [[ ! -f "$entry" ]]; then
+    mkdir -p "$app_dir"
+    "$python" "$script_dir/update.py" --install "$project_dir" "$@"
+elif [[ -f "$project_dir/REVISION" ]]; then
+    systemctl daemon-reload
+    "$python" "$script_dir/update.py" "$project_dir" "$@"
+else
+    echo "Using the installed release."
+fi
+
+install -o root -g root -m 644 -t "$unit_dir" \
+    "$script_dir/$service" "$script_dir/$timer" "$script_dir/$update_service" "$script_dir/$update_timer"
 
 systemctl daemon-reload
 check_started="$(date '+%Y-%m-%d %H:%M:%S.%6N')"
@@ -60,12 +76,12 @@ if ! systemctl start "$service"; then
     fail "The check could not run. Fix the issue shown above and rerun the installer."
 fi
 
+install -d -o root -g root -m 755 "$tools_dir"
 install -o root -g root -m 755 "$cli_source" "$cli_entry"
+install -o root -g root -m 644 "$script_dir/manage_update.py" "$tools_dir/manage_update.py"
 mkdir -p /usr/local/bin
-if [[ ! -L "$cli_link" ]]; then
-    ln -sT "$cli_entry" "$cli_link"
-fi
-systemctl enable --now "$timer"
+ln -sfnT "$cli_entry" "$cli_link"
+systemctl enable --now "$timer" "$update_timer"
 echo "Installation complete. Report:"
 journalctl "${journal_args[@]}"
 systemctl list-timers --all "$timer" --no-pager

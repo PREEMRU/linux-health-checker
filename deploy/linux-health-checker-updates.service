@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for Linux Health Checker updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=health-checker
+StateDirectory=linux-health-checker-updates
+TimeoutStartSec=20s
+ExecStart=/usr/bin/python3 -I /usr/local/lib/linux-health-checker/manage_update.py check

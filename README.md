@@ -20,6 +20,17 @@ curl -fsSLo install-lhc.sh https://raw.githubusercontent.com/PREEMRU/linux-healt
 sudo journalctl -u linux-health-checker.service -b -n 30 --no-pager -o cat
 ```
 
+## Обновление на Ubuntu
+
+Таймер проверяет ветку `main` на GitHub раз в час. При появлении нового коммита он один раз пишет в журнал предложение обновиться.
+
+```bash
+sudo journalctl -u linux-health-checker-updates.service -n 20 --no-pager -o cat
+lhc update
+```
+
+`lhc update` запрашивает `sudo`, сохраняет `config.toml` и проверяет новый релиз через systemd. Если smoke-проверка падает, обновлятор возвращает предыдущий релиз. Для установки этой команды на ВМ со старой версией один раз повторите быстрый старт.
+
 ## Локальная разработка
 
 Для разработки нужны Linux, `make`, `uv` и Python 3.11 или новее по [pyproject.toml](pyproject.toml). CI проверяет Python 3.11 и 3.14. Выполняйте команды из корня репозитория.

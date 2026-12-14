@@ -9,7 +9,10 @@ url=https://github.com/PREEMRU/linux-health-checker/archive/refs/heads/main.tar.
 curl -fsSL --retry 2 -o "$archive" "$url"
 tar -xzf "$archive" -C "$work_dir"
 
-installer="$work_dir/linux-health-checker-main/deploy/install.sh"
+project="$work_dir/linux-health-checker-main"
+/usr/bin/python3 -I "$project/deploy/manage_update.py" archive-revision "$archive" > "$project/REVISION"
+
+installer="$project/deploy/install.sh"
 if (( EUID == 0 )); then
     bash "$installer"
 else

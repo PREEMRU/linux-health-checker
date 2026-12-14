@@ -1,0 +1,12 @@
+[Unit]
+Description=Linux Health Checker smoke check
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+User=health-checker
+WorkingDirectory=/opt/linux-health-checker
+StateDirectory=linux-health-checker-smoke
+Environment=LINUX_HEALTH_CHECKER_STATE_FILE=/var/lib/linux-health-checker-smoke/status.json
+ExecStart=/usr/bin/python3 /opt/linux-health-checker/health.py
+SuccessExitStatus=1 2 3
