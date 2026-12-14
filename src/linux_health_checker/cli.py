@@ -6,6 +6,7 @@ import re
 import socket
 import sys
 import tempfile
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 from linux_health_checker import METRICS
 from linux_health_checker.checks.cpu import diagnose_cpu
 from linux_health_checker.checks.disk import diagnose_disk
-from linux_health_checker.checks.http import check_http, diagnose_http, is_http_up
+from linux_health_checker.checks.http import diagnose_http
 from linux_health_checker.checks.memory import diagnose_ram
 from linux_health_checker.checks.services import check_service
 from linux_health_checker.metrics import (
@@ -36,6 +37,7 @@ from linux_health_checker.reporting import (
 
 METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
 SERVICE_STATUS = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}
+HTTP_REPORT_BUDGET = 20  # Leave room for resource checks within systemd's 30-second limit.
 
 
 def get_status(usage: float | None,
@@ -78,7 +80,7 @@ def load_config(path: Path):
         "ssh": {"unit": "ssh.service"},
         "swap": {"warning": 80, "critical": 90},
         "inodes": {"warning": 80, "critical": 90},
-        "http": {"urls": [], "timeout": 3},
+        "http": {"urls": [], "timeout": 3, "affects_overall": {}},
         "report": {"format": "text"},
         "state": {"track_status": False},
     }
@@ -132,6 +134,11 @@ def load_config(path: Path):
         if len(set(urls)) != len(urls):
             raise ValueError("duplicate HTTP URL")
         defaults["http"]["urls"] = {url: url for url in urls}
+    for name, affects_overall in defaults["http"]["affects_overall"].items():
+        if name not in defaults["http"]["urls"]:
+            raise ValueError(f"http.affects_overall references unknown check {name!r}")
+        if affects_overall is not True and affects_overall is not False:
+            raise ValueError(f"http.affects_overall for {name!r} must be true or false")
     return defaults
 
 
@@ -320,11 +327,15 @@ def collect_report(warning, critical, thresholds, disk_path, services, http_chec
 
     report["services"] = {}
     report["http"] = {}
+    http_deadline = time.monotonic() + HTTP_REPORT_BUDGET
+    http_policy = http_checks.get("affects_overall", {})
+    urls = http_checks["urls"]
+    scheduled_checks = sorted(urls, key=lambda name: not http_policy.get(name, True))
     with ThreadPoolExecutor(max_workers=8) as pool:
         units = {unit: pool.submit(check_service, unit) for unit in services}
         endpoints = {
-            name: pool.submit(check_http, url, http_checks["timeout"])
-            for name, url in http_checks["urls"].items()
+            name: pool.submit(diagnose_http, urls[name], http_checks["timeout"], report_deadline=http_deadline)
+            for name in scheduled_checks
         }
         for unit, task in units.items():
             result = task.result()
@@ -336,13 +347,17 @@ def collect_report(warning, critical, thresholds, disk_path, services, http_chec
             else:
                 statuses[f"service:{unit}"] = status
             codes.append({True: 0, False: 2, None: 3}[result])
-        for name, task in endpoints.items():
-            code = task.result()
-            up = is_http_up(code)
-            status = "UP" if up else "DOWN"
-            report["http"][name] = {"status": status, "code": code}
-            statuses[f"http:{name}"] = status
-            codes.append(0 if up else 2)
+        for name in urls:
+            result = endpoints[name].result()
+            check = {"status": result["status"], "code": result["code"]}
+            if result["code"] is None:
+                check["error"] = result["steps"][-1]
+            if http_policy.get(name, True):
+                codes.append(0 if result["status"] == "UP" else 2)
+            else:
+                check["affects_overall"] = False
+            report["http"][name] = check
+            statuses[f"http:{name}"] = result["status"]
 
     overall_code = max(codes)
     report["overall"] = next(name for name, code in METRIC_EXIT_CODES.items() if code == overall_code)

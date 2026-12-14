@@ -31,6 +31,9 @@ timeout = 3
 "Google" = "https://www.google.com/generate_204"
 # "Мой API" = "http://localhost:8080/health"
 
+# [http.affects_overall]
+# "Google" = false
+
 [report]
 format = "text"
 

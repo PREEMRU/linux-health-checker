@@ -112,7 +112,7 @@ def check_text_sections(lines, config):
                 sys.exit("Invalid service entry")
             services[unit] = status
         elif section == "=== HTTP ===":
-            match = re.fullmatch(r"(.+) (?:[0-9]{3}|N/A) \[(UP|DOWN)\]", line)
+            match = re.fullmatch(r"(.+) (?:[0-9]{3}|N/A) \[(UP|DOWN)\](?: \([^()]+\))?", line)
             if not match or match[1] in endpoints:
                 sys.exit("Invalid HTTP entry")
             endpoints[match[1]] = match[2]

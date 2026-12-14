@@ -32,6 +32,16 @@ def format_status(status, color):
     return f"\x1b[{STATUS_COLORS[status]}m{status}\x1b[0m" if color else status
 
 
+def http_note(result):
+    notes = []
+    if error := result.get("error"):
+        reason = "timeout" if error.get("timed_out") else "failed"
+        notes.append(f"{error['stage']}: {reason}")
+    if not result.get("affects_overall", True):
+        notes.append("informational")
+    return f" ({' | '.join(notes)})" if notes else ""
+
+
 def render_pretty(report, *, color):
     overall = format_status(report["overall"], color)
     uptime = format_uptime(report["uptime_seconds"])
@@ -65,7 +75,7 @@ def render_pretty(report, *, color):
         for name, result in report["http"].items():
             code = result["code"]
             detail = f"HTTP {code}" if code is not None else "No HTTP response"
-            add_check(name, detail, result["status"])
+            add_check(name, detail + http_note(result), result["status"])
 
     if attention:
         lines.extend(["", "Needs attention", *attention])
@@ -96,7 +106,7 @@ def render_report(report, output_format, *, color=False):
     if report["http"]:
         lines.append("=== HTTP ===")
         for name, result in report["http"].items():
-            lines.append(f"    {name} {result['code'] or 'N/A'} [{result['status']}]")
+            lines.append(f"    {name} {result['code'] or 'N/A'} [{result['status']}]{http_note(result)}")
     lines.extend(["=== OVERALL ===", f"    Status: {report['overall']}"])
     return "\n".join(lines)
 

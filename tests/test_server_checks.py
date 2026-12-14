@@ -3,14 +3,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
 import linux_health_checker.cli as health
 from deploy.check_smoke_report import check_report
 from linux_health_checker import metrics
-from linux_health_checker.checks.http import check_http
+from linux_health_checker.checks.http import diagnose_http
 
 
 @pytest.mark.parametrize("data, expected", [
@@ -47,12 +47,12 @@ def test_local_http():
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            assert check_http(url + "/health", 2) == 200
-            assert check_http(url, 2) == 503
+            assert diagnose_http(url + "/health", 2)["code"] == 200
+            assert diagnose_http(url, 2)["code"] == 503
         finally:
             server.shutdown()
             thread.join()
-    assert check_http(url, 2) is None
+    assert diagnose_http(url, 2)["code"] is None
 
 
 @pytest.mark.parametrize("data", [
@@ -63,6 +63,8 @@ def test_local_http():
     '[http]\nurls = [1]',
     '[http]\nurls = ["file:///tmp"]',
     '[http]\nurls = ["http://localhost", "http://localhost"]',
+    '[http.urls]\n"API" = "http://localhost"\n[http.affects_overall]\n"other" = false',
+    '[http.urls]\n"API" = "http://localhost"\n[http.affects_overall]\n"API" = "false"',
 ])
 def test_invalid_checks(tmp_path, data):
     config = tmp_path / "config.toml"
@@ -84,7 +86,7 @@ def test_configured_checks(tmp_path, monkeypatch, capsys, fmt, enabled):
     monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
     with (
         patch("linux_health_checker.cli.check_service", return_value=True) as service,
-        patch("linux_health_checker.cli.check_http", return_value=503),
+        patch("linux_health_checker.cli.diagnose_http", return_value={"code": 503, "status": "DOWN"}),
         pytest.raises(SystemExit) as exc,
     ):
         health.main(services=settings["services"], http_checks=settings["http"], output_format=fmt)
@@ -127,11 +129,12 @@ def test_http_name(tmp_path, monkeypatch, capsys, fmt):
     settings = health.load_config(config)
     monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
     state = tmp_path / "state.json"
-    with patch("linux_health_checker.cli.check_http", side_effect=[200, 503]) as request:
+    results = [{"code": 200, "status": "UP"}, {"code": 503, "status": "DOWN"}]
+    with patch("linux_health_checker.cli.diagnose_http", side_effect=results) as request:
         for code in (200, 503):
             with pytest.raises(SystemExit):
                 health.main(services=[], http_checks=settings["http"], output_format=fmt, state_file=state)
-            request.assert_called_with(url, 3)
+            request.assert_called_with(url, 3, report_deadline=ANY)
             captured = capsys.readouterr()
             assert url not in captured.out
             if fmt == "json":
