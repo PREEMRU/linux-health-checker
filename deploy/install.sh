@@ -20,15 +20,22 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(dirname "$script_dir")"
 app_dir=/opt/linux-health-checker
 entry="$app_dir/health.py"
+cli_source="$script_dir/lhc"
+cli_entry="$app_dir/lhc"
+cli_link=/usr/local/bin/lhc
 service=linux-health-checker.service
 timer=linux-health-checker.timer
 
-for file in "$script_dir/update.py" "$script_dir/launcher.py" "$script_dir/$service" "$script_dir/$timer"; do
+for file in "$script_dir/update.py" "$script_dir/launcher.py" "$cli_source" "$script_dir/$service" "$script_dir/$timer"; do
     [[ -f "$file" ]] || fail "Missing $file. Extract the full project archive."
 done
 
 if [[ ! -f "$entry" && ( -e "$entry" || -L "$entry" ) ]]; then
     fail "Invalid installed entry point: $entry."
+fi
+
+if [[ ( -e "$cli_link" || -L "$cli_link" ) && "$(readlink "$cli_link")" != "$cli_entry" ]]; then
+    fail "$cli_link already belongs to another installation."
 fi
 
 if ! id health-checker &>/dev/null; then
@@ -53,6 +60,11 @@ if ! systemctl start "$service"; then
     fail "The check could not run. Fix the issue shown above and rerun the installer."
 fi
 
+install -o root -g root -m 755 "$cli_source" "$cli_entry"
+mkdir -p /usr/local/bin
+if [[ ! -L "$cli_link" ]]; then
+    ln -sT "$cli_entry" "$cli_link"
+fi
 systemctl enable --now "$timer"
 echo "Installation complete. Report:"
 journalctl "${journal_args[@]}"

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 /opt/linux-health-checker/health.py "$@"

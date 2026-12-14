@@ -2,6 +2,8 @@
 
 [К README](../README.md) · [Установка и деплой](deployment.md)
 
+На ВМ используйте `lhc`. При разработке из репозитория замените `lhc` в примерах на `uv run linux-health-checker`. Если пакет установлен из wheel, команда называется `linux-health-checker`.
+
 ## Настройки
 
 Checker читает `config.toml` из пакета. В рабочей копии ссылка [config.toml](../config.toml) в корне ведёт к этому файлу. На ВМ конфиг в пакете указывает на `/opt/linux-health-checker/config.toml`, общий для всех релизов. Для установки из wheel можно указать свой файл через `--config`. После правки пороги применятся при следующем запуске checker, в том числе по таймеру.
@@ -34,15 +36,15 @@ timeout = 3
 
 Файл обязателен. Если он отсутствует или содержит ошибку, checker выводит причину и завершает запуск с кодом `4`. Первая установка или первый деплой добавляет стандартный файл. Последующие обновления сохраняют настройки на ВМ.
 
-Для просмотра вручную есть `uv run linux-health-checker --format pretty`. Он показывает общий статус в заголовке, группирует проверки и выносит проблемные в отдельный блок. Цвета включаются в терминале и отключаются переменной `NO_COLOR`. Для `report.format` в TOML используются форматы `text` и `json`.
+Для просмотра вручную есть `lhc --format pretty`. Отчёт показывает общий статус в заголовке, группирует проверки и выносит проблемные в отдельный блок. Цвета включаются в терминале и отключаются переменной `NO_COLOR`. Для `report.format` в TOML используются форматы `text` и `json`.
 
 ## Диагностика HTTP
 
 Для отдельной проверки укажите её имя из `[http.urls]`.
 
 ```bash
-uv run linux-health-checker --diagnose "Google"
-uv run linux-health-checker --diagnose "Google" --format json
+lhc --diagnose "Google"
+lhc --diagnose "Google" --format json
 ```
 
 Checker показывает разрешение имени, подключение TCP, проверку сертификата TLS для HTTPS и ответ на GET. Для обычного HTTP этап TLS помечается как `SKIP`. DNS использует системный резолвер. Параметр `http.timeout` ограничивает попытки TCP и задаёт таймаут для операций TLS и HTTP. Коды 200–399 дают `UP` и код выхода 0. Сбой подключения или другой HTTP-код даёт `DOWN` и код выхода 2. Диагностика запускает только выбранную проверку и не пишет историю статусов.
@@ -50,9 +52,9 @@ Checker показывает разрешение имени, подключен
 ## Диагностика диска
 
 ```bash
-uv run linux-health-checker --diagnose disk
-uv run linux-health-checker --diagnose-disk --format pretty
-uv run linux-health-checker --diagnose-disk --format json
+lhc --diagnose disk
+lhc --diagnose-disk --format pretty
+lhc --diagnose-disk --format json
 ```
 
 Команда показывает занятое и доступное место, использование inode, пять крупнейших каталогов первого уровня и пять крупнейших файлов. Общие показатели относятся ко всей файловой системе, а поиск файлов выполняется только внутри `disk.path`. Рейтинг использует выделенные на диске блоки, поэтому разреженные файлы учитываются по фактически занятому месту. Символические ссылки и другие файловые системы пропускаются. Несколько жёстких ссылок на обычный файл считаются один раз.
@@ -62,8 +64,8 @@ uv run linux-health-checker --diagnose-disk --format json
 ## Диагностика RAM
 
 ```bash
-uv run linux-health-checker --diagnose ram --format pretty
-uv run linux-health-checker --diagnose-ram --format json
+lhc --diagnose ram --format pretty
+lhc --diagnose-ram --format json
 ```
 
 Сводка RAM и swap читается из `/proc/meminfo` и использует пороги `[ram]` и `[swap]`. Код выхода определяется худшим из двух статусов. Если swap не настроен, его использование равно 0%.
@@ -73,8 +75,8 @@ Checker показывает до десяти процессов с наибо�
 ## Диагностика CPU
 
 ```bash
-uv run linux-health-checker --diagnose cpu --format pretty
-uv run linux-health-checker --diagnose-cpu --format json
+lhc --diagnose cpu --format pretty
+lhc --diagnose-cpu --format json
 ```
 
 Checker делает два снимка счётчиков с паузой в одну секунду. Общая загрузка берётся из `/proc/stat` и сравнивается с порогами `[cpu]`. Список процессов строится по приросту времени CPU из `/proc/<pid>/stat`. Для процесса 100% соответствует одному логическому CPU. Многопоточный процесс может занять больше 100%. В рейтинг попадают до десяти процессов, которые были видны в обоих снимках и использовали CPU за интервал.
@@ -86,7 +88,7 @@ Checker делает два снимка счётчиков с паузой в �
 Для ручных запусков включите отслеживание статусов.
 
 ```bash
-uv run linux-health-checker --track-status
+lhc --track-status
 ```
 
 Файл состояния создаётся автоматически в `${XDG_STATE_HOME}/linux-health-checker/status.json` или, если `XDG_STATE_HOME` не задан, в `~/.local/state/linux-health-checker/status.json`. Явный `--state-file` или путь из `LINUX_HEALTH_CHECKER_STATE_FILE` имеет приоритет над автоматическим выбором.
@@ -95,9 +97,9 @@ uv run linux-health-checker --track-status
 
 ```bash
 state_dir=$(mktemp -d)
-uv run linux-health-checker --format json --state-file "$state_dir/status.json"
-uv run linux-health-checker --format json --state-file "$state_dir/status.json" --warning 0 --critical 1
-uv run linux-health-checker --format json --state-file "$state_dir/status.json"
+lhc --format json --state-file "$state_dir/status.json"
+lhc --format json --state-file "$state_dir/status.json" --warning 0 --critical 1
+lhc --format json --state-file "$state_dir/status.json"
 ```
 
 Первый запуск сохраняет исходные статусы метрик, сервисов и HTTP-проверок. Каждый следующий запуск пишет по одному JSON-событию в stderr для изменившегося статуса. Например, изменение `OK → CRITICAL` означает проблему, а `CRITICAL → OK` — восстановление. Повтор того же статуса события не создаёт. Отчёт по-прежнему выводится в stdout. Коды `0–3` отражают состояние ВМ, код `4` означает ошибку чтения или записи состояния.

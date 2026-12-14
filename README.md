@@ -6,11 +6,10 @@ Linux Health Checker показывает время работы сервера
 
 ## Быстрый старт на Ubuntu
 
-Нужна Ubuntu с работающим systemd, системным Python 3.11 или новее, `curl` и доступом к `sudo`. Выполните две команды на машине, которую хотите проверять, из пустого рабочего каталога.
+Нужна Ubuntu с работающим systemd, системным Python 3.11 или новее, `curl` и доступом к `sudo`. Выполните одну команду на машине, которую хотите проверять.
 
 ```bash
-curl -fL -o linux-health-checker.tar.gz https://github.com/PREEMRU/linux-health-checker/archive/refs/heads/main.tar.gz
-tar -xzf linux-health-checker.tar.gz && sudo bash linux-health-checker-main/deploy/install.sh
+curl -fsSLo install-lhc.sh https://raw.githubusercontent.com/PREEMRU/linux-health-checker/main/install.sh && bash install-lhc.sh
 ```
 
 Установщик запускает первую проверку и показывает отчёт и расписание таймера. Если настроенный сервис недоступен или метрика превысила порог, соответствующий статус будет в отчёте. Настройки хранятся в `/opt/linux-health-checker/config.toml`.
@@ -45,11 +44,13 @@ linux-health-checker --help
 
 ## Диагностика
 
+После установки на ВМ команду `lhc` можно запустить из любого каталога под своим пользователем.
+
 ```bash
-uv run linux-health-checker --diagnose-disk --format pretty
-uv run linux-health-checker --diagnose-cpu --format pretty
-uv run linux-health-checker --diagnose-ram --format pretty
-uv run linux-health-checker --diagnose "Google"
+lhc --diagnose-disk --format pretty
+lhc --diagnose-cpu --format pretty
+lhc --diagnose-ram --format pretty
+lhc --diagnose "Google" --format pretty
 ```
 
 ## Документация
