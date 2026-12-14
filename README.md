@@ -6,23 +6,18 @@ Linux Health Checker показывает время работы сервера
 
 ## Быстрый старт на Ubuntu
 
-Нужна ВМ на Ubuntu с systemd, системным Python 3.11 или новее и пользователем с доступом к `sudo`. Для состояния `ssh.service: ACTIVE` служба `ssh.service` должна быть активна.
-
-На ВМ выполните команды под своим пользователем с доступом к `sudo`.
+Нужна Ubuntu с работающим systemd, системным Python 3.11 или новее, `curl` и доступом к `sudo`. Выполните две команды на машине, которую хотите проверять, из пустого рабочего каталога.
 
 ```bash
-sudo apt update
-sudo apt install -y git python3
-git clone https://github.com/PREEMRU/linux-health-checker.git
-cd linux-health-checker
-sudo bash deploy/install.sh
+curl -fL -o linux-health-checker.tar.gz https://github.com/PREEMRU/linux-health-checker/archive/refs/heads/main.tar.gz
+tar -xzf linux-health-checker.tar.gz && sudo bash linux-health-checker-main/deploy/install.sh
 ```
 
-Проверьте таймер и журнал. Команда `systemctl start` позволяет получить отчёт сразу.
+Установщик запускает первую проверку и показывает отчёт и расписание таймера. Если настроенный сервис недоступен или метрика превысила порог, соответствующий статус будет в отчёте. Настройки хранятся в `/opt/linux-health-checker/config.toml`.
+
+Чтобы позже посмотреть последние отчёты, откройте журнал.
 
 ```bash
-systemctl list-timers --all linux-health-checker.timer
-sudo systemctl start linux-health-checker.service
 sudo journalctl -u linux-health-checker.service -b -n 30 --no-pager -o cat
 ```
 
