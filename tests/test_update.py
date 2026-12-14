@@ -12,15 +12,17 @@ def release(tmp_path):
     root = tmp_path / "installed"
     root.mkdir()
     source = tmp_path / "artifact"
-    package = source / "checker"
+    package = source / "src/linux_health_checker"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (package / "metrics.py").write_text("LABEL = 'new'\n")
-    (source / "config.toml").write_text("warning = 80\n")
-    (source / "health.py").write_text(
+    (package / "config.toml").write_text("warning = 80\n")
+    (package / "__main__.py").write_text("from linux_health_checker.cli import cli\nraise SystemExit(cli())\n")
+    (package / "cli.py").write_text(
         "from pathlib import Path\n"
-        "from checker.metrics import LABEL\n"
-        "print(LABEL, Path(__file__).resolve().with_name('config.toml').read_text().strip())\n"
+        "from linux_health_checker.metrics import LABEL\n"
+        "def cli():\n"
+        "    print(LABEL, Path(__file__).resolve().with_name('config.toml').read_text().strip())\n"
     )
     return source, root
 
@@ -33,21 +35,21 @@ def launch(root):
 
 def test_install_and_upgrade(release, monkeypatch):
     source, root = release
-    cache = source / "checker" / "__pycache__"
+    cache = source / "src/linux_health_checker/__pycache__"
     cache.mkdir()
     (cache / "stale.pyc").write_bytes(b"cache")
     update(source, root, install=True)
     previous = (root / "current").resolve()
     assert launch(root) == "new warning = 80"
     assert os.readlink(root / "health.py") == "run-release.py"
-    assert not (previous / "checker/__pycache__").exists()
+    assert not (previous / "linux_health_checker/__pycache__").exists()
 
     (root / "config.toml").write_text("warning = 55\n")
-    (source / "checker/metrics.py").write_text("LABEL = 'latest'\n")
+    (source / "src/linux_health_checker/metrics.py").write_text("LABEL = 'latest'\n")
     monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: True)
     update(source, root)
     assert launch(root) == "latest warning = 55"
-    assert (previous / "checker/metrics.py").read_text() == "LABEL = 'new'\n"
+    assert (previous / "linux_health_checker/metrics.py").read_text() == "LABEL = 'new'\n"
 
 
 @pytest.mark.parametrize("outcomes, restored_message", [
@@ -77,7 +79,7 @@ def test_legacy_migration_and_rollback(release, monkeypatch, outcomes, restored_
 
     monkeypatch.undo()
     candidate, previous = versions
-    assert (candidate / "checker/metrics.py").is_file()
+    assert (candidate / "linux_health_checker/metrics.py").is_file()
     assert (root / "current").resolve() == previous
     assert launch(root) == "old"
     assert (root / "config.toml").read_text() == "warning = 80\n"
@@ -87,7 +89,7 @@ def test_failed_modular_upgrade_restores_previous_package(release, monkeypatch):
     source, root = release
     update(source, root, install=True)
     previous = (root / "current").resolve()
-    (source / "checker/metrics.py").write_text("LABEL = 'broken'\n")
+    (source / "src/linux_health_checker/metrics.py").write_text("LABEL = 'broken'\n")
     (root / "config.toml").write_text("warning = 42\n")
 
     outcomes = iter([("broken warning = 42", False), ("new warning = 42", True)])
@@ -117,14 +119,14 @@ def test_failed_restore_keeps_previous_release(release, monkeypatch):
     monkeypatch.setattr("deploy.update.run_smoke_check", fail_smoke)
     with pytest.raises(SystemExit, match="Rollback failed"):
         update(source, root)
-    assert (previous / "checker/metrics.py").is_file()
+    assert (previous / "linux_health_checker/metrics.py").is_file()
 
 
 def test_reject_incomplete_artifact_before_migration(release):
     source, root = release
     entry = root / "health.py"
     entry.write_text("original")
-    (source / "checker/__init__.py").unlink()
+    (source / "src/linux_health_checker/__init__.py").unlink()
     with pytest.raises(SystemExit, match="Incomplete release"):
         update(source, root)
     assert entry.read_text() == "original"
@@ -134,7 +136,7 @@ def test_reject_incomplete_artifact_before_migration(release):
 
 def test_partial_staging_cleans_up(release):
     source, root = release
-    (source / "health.py").unlink()
+    (source / "src/linux_health_checker/__main__.py").unlink()
     with pytest.raises(FileNotFoundError):
         stage_release(source, root)
     assert not list((root / "releases").iterdir())

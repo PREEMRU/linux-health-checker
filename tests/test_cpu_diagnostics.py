@@ -1,14 +1,12 @@
 import json
-import runpy
 import sys
-from pathlib import Path
 
 import pytest
 
-import health
-from checker.checks import cpu
-from checker.checks.cpu import ProcessSample
-from checker.reporting import render_cpu_diagnostic
+import linux_health_checker.cli as health
+from linux_health_checker.checks import cpu
+from linux_health_checker.checks.cpu import ProcessSample
+from linux_health_checker.reporting import render_cpu_diagnostic
 
 
 def write_process(proc, pid, name, *, user, system, start):
@@ -100,13 +98,12 @@ def test_cpu_cli_exit_status(result, arguments, tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.toml"
     config.write_text("[cpu]\ncritical = 90\n")
     state = tmp_path / "status.json"
-    entry = Path(health.__file__)
-    monkeypatch.setattr(cpu, "diagnose_cpu", lambda: result)
+    monkeypatch.setattr(health, "diagnose_cpu", lambda: result)
     monkeypatch.setattr(sys, "argv", [
-        str(entry), "--config", str(config), "--state-file", str(state), "--format", "json", *arguments,
+        "linux-health-checker", "--config", str(config), "--state-file", str(state), "--format", "json", *arguments,
     ])
     with pytest.raises(SystemExit) as exc:
-        runpy.run_path(str(entry), run_name="__main__")
+        raise SystemExit(health.cli())
     assert exc.value.code == 2
     output = json.loads(capsys.readouterr().out)
     assert output["cpu"]["status"] == "CRITICAL"

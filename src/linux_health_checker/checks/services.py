@@ -16,5 +16,5 @@ def check_service(service_name: str) -> bool | None:
         if result.returncode == 3 and result.stdout.strip() in {"inactive", "failed"}:
             return False
         return None
-    except subprocess.TimeoutExpired, OSError:
+    except (subprocess.TimeoutExpired, OSError):
         return None

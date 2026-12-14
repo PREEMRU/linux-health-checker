@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+/dist/
 
 # Testing
 .coverage
@@ -11,3 +12,11 @@ htmlcov/
 
 # Ruff
 .ruff_cache/
+
+# Local status tracking and smoke-check snapshots
+/status.json
+/status.json.lock
+/status.jso
+/status.jso.lock
+/before.json
+/after.json

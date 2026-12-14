@@ -1,14 +1,12 @@
 import json
-import runpy
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-import health
-from checker.checks import memory
-from checker.reporting import render_ram_diagnostic
+import linux_health_checker.cli as health
+from linux_health_checker.checks import memory
+from linux_health_checker.reporting import render_ram_diagnostic
 
 
 def write_process(proc, pid, status):
@@ -90,18 +88,17 @@ def test_partial_process_scan(proc, monkeypatch):
 
 @pytest.mark.parametrize("mode", [("--diagnose", "ram"), ("--diagnose-ram",)])
 def test_ram_cli(proc, monkeypatch, capsys, mode):
-    entry = Path(health.__file__)
     config = proc / "config.toml"
     config.write_text('[ram]\nwarning = 80\ncritical = 90\n')
     state = proc / "status.json"
     diagnose_fixture = memory.diagnose_ram
-    monkeypatch.setattr(memory, "diagnose_ram", lambda: diagnose_fixture(proc))
+    monkeypatch.setattr(health, "diagnose_ram", lambda: diagnose_fixture(proc))
     monkeypatch.setattr(
         sys, "argv",
-        [str(entry), "--config", str(config), "--state-file", str(state), "--format", "json", *mode],
+        ["linux-health-checker", "--config", str(config), "--state-file", str(state), "--format", "json", *mode],
     )
     with pytest.raises(SystemExit) as exc:
-        runpy.run_path(str(entry), run_name="__main__")
+        raise SystemExit(health.cli())
     assert exc.value.code == 2
     diagnostic = json.loads(capsys.readouterr().out)
     assert diagnostic["ram"]["status"] == "CRITICAL"
@@ -112,9 +109,8 @@ def test_ram_cli(proc, monkeypatch, capsys, mode):
 def test_real_cli_diagnostic(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text("")
-    entry = Path(health.__file__)
     result = subprocess.run(
-        [sys.executable, str(entry), "--config", str(config), "--diagnose-ram", "--format", "pretty"],
+        [sys.executable, "-m", "linux_health_checker", "--config", str(config), "--diagnose-ram", "--format", "pretty"],
         check=False, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode in range(4)

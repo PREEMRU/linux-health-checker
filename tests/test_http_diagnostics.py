@@ -3,13 +3,12 @@ import socket
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
 import pytest
 
-from checker.checks.http import diagnose_http
+from linux_health_checker.checks.http import diagnose_http
 
 
 @pytest.fixture
@@ -50,7 +49,7 @@ def test_local_http_diagnostic(endpoint, path, code, status):
 
 
 def test_dns_failure():
-    with patch("checker.checks.http.socket.getaddrinfo", side_effect=socket.gaierror("name lookup failed")):
+    with patch("linux_health_checker.checks.http.socket.getaddrinfo", side_effect=socket.gaierror("name lookup failed")):
         result = diagnose_http("https://example.test", 1)
     assert result == {
         "status": "DOWN", "code": None,
@@ -108,8 +107,7 @@ def test_unknown_check(tmp_path):
 
 
 def run_cli(config, *args):
-    entry = Path(__file__).with_name("health.py")
     return subprocess.run(
-        [sys.executable, str(entry), "--config", str(config), *args],
+        [sys.executable, "-m", "linux_health_checker", "--config", str(config), *args],
         check=False, capture_output=True, text=True, timeout=5,
     )

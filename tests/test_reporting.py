@@ -3,9 +3,9 @@ import sys
 
 import pytest
 
-import health
-from checker import METRICS
-from checker.reporting import render_report
+import linux_health_checker.cli as health
+from linux_health_checker import METRICS
+from linux_health_checker.reporting import render_report
 
 
 @pytest.fixture

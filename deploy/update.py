@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+PACKAGE_NAME = "linux_health_checker"
+
 
 def run_smoke_check(release_dir):
     try:
@@ -40,15 +42,21 @@ def stage_release(source, root, *, legacy=False):
     releases.mkdir(mode=0o755, exist_ok=True)
     release = Path(tempfile.mkdtemp(dir=releases, prefix="release-"))
     try:
-        shutil.copyfile(source / "health.py", release / "health.py")
-        if not legacy:
+        if legacy:
+            shutil.copyfile(source / "health.py", release / "health.py")
+            config_link = release / "config.toml"
+        else:
+            package = source / "src" / PACKAGE_NAME
+            shutil.copyfile(package / "__main__.py", release / "health.py")
             shutil.copytree(
-                source / "checker", release / "checker",
+                package, release / PACKAGE_NAME,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
+            config_link = release / PACKAGE_NAME / "config.toml"
+            config_link.unlink()
         for path in release.rglob("*"):
             path.chmod(0o755 if path.is_dir() else 0o644)
-        (release / "config.toml").symlink_to("../../config.toml")
+        config_link.symlink_to(os.path.relpath(root / "config.toml", config_link.parent))
         release.chmod(0o755)
     except OSError:
         shutil.rmtree(release)
@@ -74,11 +82,13 @@ def activate_release(source, root, *, install=False):
         sys.exit(f"Installed entry point not found: {entry}")
     if entry.is_symlink() and os.readlink(entry) != launcher.name:
         sys.exit(f"Unexpected installed entry point: {entry}")
-    if not (source / "health.py").is_file() or not (source / "checker/__init__.py").is_file():
-        sys.exit(f"Incomplete release at {source}: expected health.py and checker package")
+    package = source / "src" / PACKAGE_NAME
+    required = ("__init__.py", "__main__.py", "cli.py", "config.toml")
+    if not all((package / name).is_file() for name in required):
+        sys.exit(f"Incomplete release at {source}: missing files in {package}")
 
     candidate = stage_release(source, root)
-    publish_file(source / "config.toml", root / "config.toml")
+    publish_file(package / "config.toml", root / "config.toml")
     publish_file(Path(__file__).with_name("launcher.py"), launcher)
     if install:
         switch_link(current, candidate)

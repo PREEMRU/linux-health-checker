@@ -4,7 +4,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from checker.metrics import calculate_cpu_usage, get_load_average, read_cpu_stats
+from linux_health_checker.metrics import (
+    calculate_cpu_usage,
+    get_load_average,
+    read_cpu_stats,
+)
 
 
 @dataclass(frozen=True)

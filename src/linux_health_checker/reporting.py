@@ -1,6 +1,6 @@
 import json
 
-from checker import METRICS
+from linux_health_checker import METRICS
 
 STATUS_COLORS = {
     "OK": 32, "ACTIVE": 32, "UP": 32,

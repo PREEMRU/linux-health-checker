@@ -6,19 +6,19 @@ from unittest.mock import mock_open, patch
 
 import pytest
 
-from checker.checks.services import check_service
-from checker.metrics import (
-    get_cpu_usage,
-    get_disk_usage,
-    get_memory_usage,
-    read_cpu_stats,
-)
-from health import (
+from linux_health_checker.checks.services import check_service
+from linux_health_checker.cli import (
     METRICS,
     get_exit_code,
     get_status,
     main,
     parse_args,
+)
+from linux_health_checker.metrics import (
+    get_cpu_usage,
+    get_disk_usage,
+    get_memory_usage,
+    read_cpu_stats,
 )
 
 
@@ -54,7 +54,7 @@ def test_get_exit_code(status, expected):
 ])
 def test_check_service(returncode, output, expected):
     result = subprocess.CompletedProcess([], returncode, stdout=output)
-    with patch("checker.checks.services.subprocess.run", return_value=result) as mock_run:
+    with patch("linux_health_checker.checks.services.subprocess.run", return_value=result) as mock_run:
         assert check_service("ssh") is expected
 
     mock_run.assert_called_once_with(
@@ -65,7 +65,7 @@ def test_check_service(returncode, output, expected):
 
 @pytest.mark.parametrize("error", [OSError(), subprocess.TimeoutExpired("systemctl", 5)])
 def test_check_service_error(error):
-    with patch("checker.checks.services.subprocess.run", side_effect=error):
+    with patch("linux_health_checker.checks.services.subprocess.run", side_effect=error):
         assert check_service("ssh") is None
 
 
@@ -75,7 +75,7 @@ def test_check_service_error(error):
     (SimpleNamespace(total=0, used=0), None)
 ])
 def test_get_disk_usage(return_disk, expected):
-    with patch("checker.metrics.shutil.disk_usage", return_value=return_disk):
+    with patch("linux_health_checker.metrics.shutil.disk_usage", return_value=return_disk):
         result = get_disk_usage()
 
     assert result == expected
@@ -94,8 +94,8 @@ def test_get_disk_usage(return_disk, expected):
 ])
 def test_get_cpu_usage(first, second, expected):
     with (
-        patch("checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_stats,
-        patch("checker.metrics.time.sleep"),
+        patch("linux_health_checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_stats,
+        patch("linux_health_checker.metrics.time.sleep"),
         ):
         result = get_cpu_usage()
 
@@ -142,8 +142,8 @@ def test_read_cpu_stats(fake_cpu, expected):
 
 @pytest.fixture(autouse=True)
 def stable_resources(monkeypatch):
-    monkeypatch.setattr("health.get_swap_usage", lambda: 10)
-    monkeypatch.setattr("health.get_inode_usage", lambda _: 5)
+    monkeypatch.setattr("linux_health_checker.cli.get_swap_usage", lambda: 10)
+    monkeypatch.setattr("linux_health_checker.cli.get_inode_usage", lambda _: 5)
 
 
 @pytest.mark.parametrize("output_format", ["text", "json"])
@@ -160,10 +160,10 @@ def stable_resources(monkeypatch):
 ])
 def test_main(cpu, ram, disk, ssh, expected, output_format, capsys):
     with (
-        patch("health.get_cpu_usage", return_value=cpu),
-        patch("health.get_memory_usage", return_value=ram),
-        patch("health.get_disk_usage", return_value=disk),
-        patch("health.check_service", return_value=ssh),
+        patch("linux_health_checker.cli.get_cpu_usage", return_value=cpu),
+        patch("linux_health_checker.cli.get_memory_usage", return_value=ram),
+        patch("linux_health_checker.cli.get_disk_usage", return_value=disk),
+        patch("linux_health_checker.cli.check_service", return_value=ssh),
         pytest.raises(SystemExit) as exc,
     ):
         if output_format == "text":
@@ -208,7 +208,7 @@ def test_custom_thresholds(usage, warning, critical, expected):
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
     # CLI defaults should be independent of the operator's edited config.toml.
-    monkeypatch.setattr("health.__file__", str(tmp_path / "health.py"))
+    monkeypatch.setattr("linux_health_checker.cli.__file__", str(tmp_path / "health.py"))
     (tmp_path / "config.toml").write_text("")
 
 
@@ -266,9 +266,9 @@ def test_track_status_uses_default_path(tmp_path, monkeypatch):
 
 def test_state_changes(tmp_path, monkeypatch, capsys):
     state = tmp_path / "state" / "status.json"
-    monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
-    monkeypatch.setattr("health.get_memory_usage", lambda: 10)
-    monkeypatch.setattr("health.check_service", lambda _: True)
+    monkeypatch.setattr("linux_health_checker.cli.get_cpu_usage", lambda: 5)
+    monkeypatch.setattr("linux_health_checker.cli.get_memory_usage", lambda: 10)
+    monkeypatch.setattr("linux_health_checker.cli.check_service", lambda _: True)
 
     for disk, exit_code, previous in [
         (20, 0, None),
@@ -276,7 +276,7 @@ def test_state_changes(tmp_path, monkeypatch, capsys):
         (99, 2, None),
         (20, 0, "CRITICAL"),
     ]:
-        monkeypatch.setattr("health.get_disk_usage", lambda _, usage=disk: usage)
+        monkeypatch.setattr("linux_health_checker.cli.get_disk_usage", lambda _, usage=disk: usage)
         with pytest.raises(SystemExit) as exc:
             main(output_format="json", state_file=state)
 
@@ -306,10 +306,10 @@ def test_state_failure_preserves_file(failure, tmp_path, monkeypatch, capsys):
         "replace": '{"cpu": "OK", "ram": "OK", "disk": "OK", "ssh": "ACTIVE"}',
     }[failure]
     state.write_text(contents)
-    monkeypatch.setattr("health.get_cpu_usage", lambda: 5)
-    monkeypatch.setattr("health.get_memory_usage", lambda: 10)
-    monkeypatch.setattr("health.get_disk_usage", lambda _: 95)
-    monkeypatch.setattr("health.check_service", lambda _: True)
+    monkeypatch.setattr("linux_health_checker.cli.get_cpu_usage", lambda: 5)
+    monkeypatch.setattr("linux_health_checker.cli.get_memory_usage", lambda: 10)
+    monkeypatch.setattr("linux_health_checker.cli.get_disk_usage", lambda _: 95)
+    monkeypatch.setattr("linux_health_checker.cli.check_service", lambda _: True)
 
     if failure == "replace":
         def fail_replace(self, target):
@@ -350,12 +350,12 @@ def test_config_applies_independent_thresholds(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("LINUX_HEALTH_CHECKER_STATE_FILE", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr("sys.argv", ["health.py", "--config", str(config)])
-    monkeypatch.setattr("health.get_cpu_usage", lambda: 50)
-    monkeypatch.setattr("health.get_memory_usage", lambda: 50)
+    monkeypatch.setattr("linux_health_checker.cli.get_cpu_usage", lambda: 50)
+    monkeypatch.setattr("linux_health_checker.cli.get_memory_usage", lambda: 50)
     args = parse_args()
     with (
-        patch("health.get_disk_usage", return_value=60) as disk_usage,
-        patch("health.check_service", return_value=True) as check_ssh,
+        patch("linux_health_checker.cli.get_disk_usage", return_value=60) as disk_usage,
+        patch("linux_health_checker.cli.check_service", return_value=True) as check_ssh,
         pytest.raises(SystemExit) as exc,
     ):
         main(
@@ -403,8 +403,8 @@ def test_read_cpu_stats_errors(error):
 ])
 def test_get_cpu_usage_errors(first, second):
     with (
-        patch("checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_read,
-        patch("checker.metrics.time.sleep") as mock_sleep,
+        patch("linux_health_checker.metrics.read_cpu_stats", side_effect=[first, second]) as mock_read,
+        patch("linux_health_checker.metrics.time.sleep") as mock_sleep,
         ):
         result = get_cpu_usage()
 
@@ -439,7 +439,7 @@ def test_get_memory_usage_invalid_data(content):
     assert result is None
 
 def test_get_disk_usage_oserror():
-    with patch("checker.metrics.shutil.disk_usage", side_effect=OSError):
+    with patch("linux_health_checker.metrics.shutil.disk_usage", side_effect=OSError):
         result = get_disk_usage()
 
     assert result is None

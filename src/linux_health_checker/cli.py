@@ -11,13 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from checker import METRICS
-from checker.checks.cpu import diagnose_cpu
-from checker.checks.disk import diagnose_disk
-from checker.checks.http import check_http, diagnose_http, is_http_up
-from checker.checks.memory import diagnose_ram
-from checker.checks.services import check_service
-from checker.metrics import (
+from linux_health_checker import METRICS
+from linux_health_checker.checks.cpu import diagnose_cpu
+from linux_health_checker.checks.disk import diagnose_disk
+from linux_health_checker.checks.http import check_http, diagnose_http, is_http_up
+from linux_health_checker.checks.memory import diagnose_ram
+from linux_health_checker.checks.services import check_service
+from linux_health_checker.metrics import (
     get_cpu_usage,
     get_disk_usage,
     get_inode_usage,
@@ -26,7 +26,7 @@ from checker.metrics import (
     get_swap_usage,
     get_uptime,
 )
-from checker.reporting import (
+from linux_health_checker.reporting import (
     render_cpu_diagnostic,
     render_disk_diagnostic,
     render_http_diagnostic,
@@ -144,7 +144,7 @@ def parse_args():
         "--config",
         type=Path,
         default=Path(__file__).resolve().with_name("config.toml"),
-        help="Path to configuration (default: config.toml next to health.py)",
+        help="Path to configuration (default: config.toml bundled with the package)",
     )
 
     parser.add_argument(
@@ -407,15 +407,15 @@ def diagnose_resource(args):
     return code
 
 
-if __name__ == '__main__':
+def cli():
     args = parse_args()
     if args.diagnose_disk or args.diagnose_ram or args.diagnose_cpu:
-        sys.exit(diagnose_resource(args))
+        return diagnose_resource(args)
 
     if args.diagnose is not None:
         diagnostic = diagnose_http(args.http["urls"][args.diagnose], args.http["timeout"])
         print(render_http_diagnostic(args.diagnose, diagnostic, args.format))
-        sys.exit(0 if diagnostic["status"] == "UP" else 2)
+        return 0 if diagnostic["status"] == "UP" else 2
 
     main(
         output_format=args.format,

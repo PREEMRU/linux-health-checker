@@ -1,17 +1,16 @@
 import errno
 import json
 import os
-import runpy
 import subprocess
 import sys
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from checker.checks import disk
-from checker.reporting import render_disk_diagnostic
+import linux_health_checker.cli as health
+from linux_health_checker.checks import disk
+from linux_health_checker.reporting import render_disk_diagnostic
 
 
 def scan(path, **options):
@@ -102,10 +101,9 @@ def test_disk_cli(tmp_path, flag, output_format):
     config = tmp_path / "config.toml"
     config.write_text(f'[disk]\npath = "{data}"\n')
     args = [flag, "disk"] if flag == "--diagnose" else [flag]
-    entry = Path(__file__).with_name("health.py")
     state = tmp_path / "status.json"
     result = subprocess.run(
-        [sys.executable, str(entry), "--config", str(config), *args,
+        [sys.executable, "-m", "linux_health_checker", "--config", str(config), *args,
          "--format", output_format, "--state-file", str(state)],
         capture_output=True, text=True, timeout=8, check=False,
     )
@@ -152,12 +150,11 @@ def test_disk_cli_exit_status(tmp_path, monkeypatch, capsys, exists):
         data.mkdir()
     config = tmp_path / "config.toml"
     config.write_text(f'[disk]\npath = "{data}"\nwarning = 0\ncritical = 0.01\n')
-    entry = Path(__file__).with_name("health.py")
-    args = [str(entry), "--config", str(config), "--diagnose-disk", "--format", "json"]
+    args = ["linux-health-checker", "--config", str(config), "--diagnose-disk", "--format", "json"]
     monkeypatch.setattr(sys, "argv", args)
 
     with pytest.raises(SystemExit) as exc:
-        runpy.run_path(str(entry), run_name="__main__")
+        raise SystemExit(health.cli())
 
     captured = capsys.readouterr()
     if exists:

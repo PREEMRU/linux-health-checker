@@ -18,7 +18,7 @@ def check_http(url, timeout):
         connection.request("GET", target.path or "/")
         with connection.getresponse() as response:
             return response.status
-    except OSError, http.client.HTTPException, UnicodeError:
+    except (OSError, http.client.HTTPException, UnicodeError):
         return None
     finally:
         connection.close()

@@ -11,7 +11,7 @@ def read_cpu_stats(path="/proc/stat"):
 
             values = [int(i) for i in line.split()[1:]]
             return values
-    except ValueError, OSError:
+    except (ValueError, OSError):
         return None
 
 
@@ -57,7 +57,7 @@ def get_memory_usage():
 
         return round(100 * (memtotal - memav) / memtotal, 2)
 
-    except ValueError, IndexError, OSError:
+    except (ValueError, IndexError, OSError):
         return None
 
 
@@ -76,7 +76,7 @@ def get_disk_usage(path="/"):
 def get_uptime():
     try:
         return int(float(Path("/proc/uptime").read_text().split()[0]))
-    except OSError, ValueError, IndexError, OverflowError:
+    except (OSError, ValueError, IndexError, OverflowError):
         return None
 
 
@@ -100,7 +100,7 @@ def get_swap_usage():
         if total == 0:
             return 0.0
         return round(100 * (total - free) / total, 2)
-    except OSError, ValueError, KeyError:
+    except (OSError, ValueError, KeyError):
         return None
 
 

@@ -10,4 +10,4 @@ install:
 	bash deploy/install.sh
 
 coverage:
-	uv run pytest --cov=health --cov=checker --cov=deploy --cov-report=term-missing --cov-fail-under=90
+	uv run pytest --cov=linux_health_checker --cov=deploy --cov-report=term-missing --cov-fail-under=90

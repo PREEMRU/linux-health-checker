@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-import health
-from checker import metrics
-from checker.checks.http import check_http
+import linux_health_checker.cli as health
 from deploy.check_smoke_report import check_report
+from linux_health_checker import metrics
+from linux_health_checker.checks.http import check_http
 
 
 @pytest.mark.parametrize("data, expected", [
@@ -25,11 +25,11 @@ def test_swap(data, expected):
 
 
 def test_host_metrics():
-    with patch("checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=100, f_ffree=15)):
+    with patch("linux_health_checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=100, f_ffree=15)):
         assert metrics.get_inode_usage("/") == 85
-    with patch("checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=0, f_ffree=0)):
+    with patch("linux_health_checker.metrics.os.statvfs", return_value=SimpleNamespace(f_files=0, f_ffree=0)):
         assert metrics.get_inode_usage("/") is None
-    with patch("checker.metrics.os.statvfs", side_effect=OSError), patch("checker.metrics.os.getloadavg", side_effect=OSError):
+    with patch("linux_health_checker.metrics.os.statvfs", side_effect=OSError), patch("linux_health_checker.metrics.os.getloadavg", side_effect=OSError):
         assert metrics.get_inode_usage("/") is None
         assert metrics.get_load_average() is None
     with patch.object(Path, "read_text", return_value=""):
@@ -83,8 +83,8 @@ def test_configured_checks(tmp_path, monkeypatch, capsys, fmt, enabled):
     settings = health.load_config(config)
     monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
     with (
-        patch("health.check_service", return_value=True) as service,
-        patch("health.check_http", return_value=503),
+        patch("linux_health_checker.cli.check_service", return_value=True) as service,
+        patch("linux_health_checker.cli.check_http", return_value=503),
         pytest.raises(SystemExit) as exc,
     ):
         health.main(services=settings["services"], http_checks=settings["http"], output_format=fmt)
@@ -127,7 +127,7 @@ def test_http_name(tmp_path, monkeypatch, capsys, fmt):
     settings = health.load_config(config)
     monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
     state = tmp_path / "state.json"
-    with patch("health.check_http", side_effect=[200, 503]) as request:
+    with patch("linux_health_checker.cli.check_http", side_effect=[200, 503]) as request:
         for code in (200, 503):
             with pytest.raises(SystemExit):
                 health.main(services=[], http_checks=settings["http"], output_format=fmt, state_file=state)
