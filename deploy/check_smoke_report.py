@@ -120,12 +120,17 @@ def check_text_sections(lines, config):
     return fields
 
 
-def check_report(before, after, config=None):
+def check_report(before, after, config=None, *, expected_release=None):
     new_ids = after.keys() - before.keys()
     if len(new_ids) != 1:
         sys.exit(f"Expected one new service invocation, found {len(new_ids)}")
 
     lines = after[next(iter(new_ids))]
+    if expected_release is not None:
+        markers = [line for line in lines if line.startswith("Linux Health Checker smoke release: ")]
+        if markers != [f"Linux Health Checker smoke release: {expected_release}"]:
+            sys.exit(f"Smoke report does not identify the expected release: {expected_release}")
+
     if "=== SERVER HEALTH REPORT ===" not in lines:
         check_json_report(lines, config)
         return
@@ -156,8 +161,9 @@ def check_report(before, after, config=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: check_smoke_report.py <before.json> <after.json>")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("Usage: check_smoke_report.py <before.json> <after.json> [expected-release]")
     path = Path("/opt/linux-health-checker/config.toml")
     config = tomllib.loads(path.read_text()) if path.exists() else None
-    check_report(read_runs(sys.argv[1]), read_runs(sys.argv[2]), config)
+    expected_release = sys.argv[3] if len(sys.argv) == 4 else None
+    check_report(read_runs(sys.argv[1]), read_runs(sys.argv[2]), config, expected_release=expected_release)

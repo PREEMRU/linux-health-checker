@@ -29,6 +29,15 @@ REPORT = [
 ]
 
 
+def test_expected_smoke_release():
+    marker = "Linux Health Checker smoke release: release-new"
+    check_report({}, {"run": [marker, *REPORT]}, expected_release="release-new")
+    with pytest.raises(SystemExit, match="Smoke report does not identify"):
+        check_report({}, {"run": [marker, *REPORT]}, expected_release="release-old")
+    with pytest.raises(SystemExit, match="Smoke report does not identify"):
+        check_report({"old": [marker]}, {"old": [marker], "new": REPORT}, expected_release="release-new")
+
+
 def test_new_report_from_journal(tmp_path):
     journal = tmp_path / "journal.json"
     entries = [

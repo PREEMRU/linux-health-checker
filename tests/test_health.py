@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import mock_open, patch
@@ -218,6 +219,20 @@ def test_parse_args_defaults():
 
     assert args.thresholds == dict.fromkeys(METRICS, (80, 90))
     assert args.format == "text"
+
+
+def test_version_without_config(tmp_path, capsys):
+    argv = ["health.py", "--config", str(tmp_path / "missing.toml"), "--version"]
+    with patch("sys.argv", argv), pytest.raises(SystemExit) as exc:
+        parse_args()
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text())["project"]["version"]
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"Linux Health Checker {expected}\n"
+    assert captured.err == ""
+
 
 def test_parse_args_custom():
     with patch("sys.argv", ["health.py", "--warning", "60", "--critical", "80", "--format", "json"]):

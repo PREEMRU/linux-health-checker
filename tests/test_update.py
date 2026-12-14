@@ -1,9 +1,15 @@
+import fcntl
 import os
+import signal
 import subprocess
 import sys
+import time
+from contextlib import suppress
+from pathlib import Path
 
 import pytest
 
+from deploy import launcher
 from deploy.update import stage_release, switch_link, update
 
 
@@ -46,17 +52,23 @@ def test_install_and_upgrade(release, monkeypatch):
 
     (root / "config.toml").write_text("warning = 55\n")
     (source / "src/linux_health_checker/metrics.py").write_text("LABEL = 'latest'\n")
-    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: True)
+    def smoke(_, candidate):
+        assert (root / "current").resolve() == previous
+        assert launcher.smoke_release(root) == candidate
+        assert launch(root) == "new warning = 55"
+        return True
+
+    monkeypatch.setattr("deploy.update.run_smoke_check", smoke)
     update(source, root)
     assert launch(root) == "latest warning = 55"
     assert (previous / "linux_health_checker/metrics.py").read_text() == "LABEL = 'new'\n"
 
 
 @pytest.mark.parametrize("outcomes, restored_message", [
-    ([1, 0], "restored and verified"),
+    ([1, 0], "remains active and verified"),
     ([1, 1], "its smoke check failed"),
-    ([subprocess.TimeoutExpired("bash", 45), 0], "restored and verified"),
-    ([OSError("cannot start"), 0], "restored and verified"),
+    ([subprocess.TimeoutExpired("bash", 45), 0], "remains active and verified"),
+    ([OSError("cannot start"), 0], "remains active and verified"),
 ])
 def test_legacy_migration_and_rollback(release, monkeypatch, outcomes, restored_message):
     source, root = release
@@ -64,10 +76,11 @@ def test_legacy_migration_and_rollback(release, monkeypatch, outcomes, restored_
     versions = []
 
     def smoke(command, *, cwd, timeout, check):
-        assert command == ["bash", "deploy/smoke_check.sh"]
+        tested = launcher.smoke_release(root)
+        assert command == ["bash", "deploy/smoke_check.sh", tested.name]
         assert cwd == source
         assert timeout == 45
-        versions.append((root / "current").resolve())
+        versions.append(tested)
         outcome = outcomes[len(versions) - 1]
         if isinstance(outcome, Exception):
             raise outcome
@@ -96,13 +109,15 @@ def test_failed_modular_upgrade_restores_previous_package(release, monkeypatch):
 
     outcomes = iter([("broken warning = 42", False), ("new warning = 42", True)])
 
-    def smoke(_):
+    def smoke(_, tested):
         expected, passed = next(outcomes)
-        assert launch(root) == expected
+        assert launcher.smoke_release(root) == tested
+        assert subprocess.check_output([sys.executable, "-B", str(tested / "health.py")], text=True).strip() == expected
+        assert launch(root) == "new warning = 42"
         return passed
 
     monkeypatch.setattr("deploy.update.run_smoke_check", smoke)
-    with pytest.raises(SystemExit, match="restored and verified"):
+    with pytest.raises(SystemExit, match="remains active and verified"):
         update(source, root)
     assert (root / "current").resolve() == previous
     assert (root / "current/REVISION").read_text().strip() == "a" * 40
@@ -114,7 +129,7 @@ def test_revision_guard_keeps_current_release(release, monkeypatch):
     revision.write_text("a" * 40 + "\n")
     update(source, root, install=True)
     current = (root / "current").resolve()
-    monkeypatch.setattr("deploy.update.run_smoke_check", lambda _: pytest.fail("unexpected smoke check"))
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda *_: pytest.fail("unexpected smoke check"))
 
     update(source, root)
     assert list((root / "releases").iterdir()) == [current]
@@ -125,21 +140,91 @@ def test_revision_guard_keeps_current_release(release, monkeypatch):
     assert (root / "current").resolve() == current
 
 
-def test_failed_restore_keeps_previous_release(release, monkeypatch):
+def test_failed_promotion_keeps_previous_release(release, monkeypatch):
     source, root = release
     update(source, root, install=True)
     previous = (root / "current").resolve()
 
-    def fail_smoke(_):
-        link = root / "current"
-        link.unlink()
-        link.mkdir()
-        return False
+    def fail_promotion(link, target):
+        if link == root / "current":
+            raise OSError("promotion interrupted")
+        switch_link(link, target)
 
-    monkeypatch.setattr("deploy.update.run_smoke_check", fail_smoke)
-    with pytest.raises(SystemExit, match="Rollback failed"):
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda *_: True)
+    monkeypatch.setattr("deploy.update.switch_link", fail_promotion)
+    with pytest.raises(OSError, match="promotion interrupted"):
         update(source, root)
-    assert (previous / "linux_health_checker/metrics.py").is_file()
+    assert (root / "current").resolve() == previous
+    assert not (root / "smoke-candidate").is_symlink()
+
+
+def test_interrupted_smoke_leaves_the_confirmed_release_active(release, monkeypatch):
+    source, root = release
+    update(source, root, install=True)
+    confirmed = (root / "current").resolve()
+    package = source / "src/linux_health_checker"
+    (package / "metrics.py").write_text("LABEL = 'candidate'\n")
+    (source / "deploy").mkdir()
+    started = source / "smoke-started"
+    (source / "deploy/smoke_check.sh").write_text("touch smoke-started\nexec sleep 30\n")
+
+    command = [
+        sys.executable, "-c",
+        (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from deploy.update import update\n"
+            "update(Path(sys.argv[1]), Path(sys.argv[2]))\n"
+        ),
+        str(source), str(root),
+    ]
+    with subprocess.Popen(command, start_new_session=True) as process:
+        try:
+            deadline = time.monotonic() + 5
+            while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists()
+            candidate = (root / "smoke-candidate").resolve(strict=True)
+            assert candidate != confirmed
+            assert launcher.smoke_release(root) == candidate
+            assert (root / "current").resolve() == confirmed
+            assert launch(root) == "new warning = 80"
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            assert process.wait(timeout=5) == -signal.SIGKILL
+
+    assert (root / "smoke-candidate").is_symlink()
+    assert launcher.smoke_release(root) == confirmed
+    assert launch(root) == "new warning = 80"
+
+    monkeypatch.setattr("deploy.update.run_smoke_check", lambda *_: True)
+    update(source, root)
+    assert not (root / "smoke-candidate").is_symlink()
+    assert launch(root) == "candidate warning = 80"
+
+
+@pytest.mark.parametrize("smoke", [False, True])
+def test_launcher_selects_candidate_only_for_smoke(release, monkeypatch, capsys, smoke):
+    source, root = release
+    update(source, root, install=True)
+    active = (root / "current").resolve()
+    candidate = stage_release(source, root)
+    switch_link(root / "smoke-candidate", candidate)
+    monkeypatch.setattr(launcher, "__file__", str(root / "run-release.py"))
+    unit = "linux-health-checker-smoke.service" if smoke else "linux-health-checker.service"
+    monkeypatch.setattr(Path, "read_text", lambda *_: f"0::/system.slice/{unit}\n")
+
+    def exec_release(_program, args):
+        assert Path(args[2]) == (candidate if smoke else active) / "health.py"
+
+    monkeypatch.setattr(os, "execv", exec_release)
+    with (root / ".deploy.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        launcher.main()
+
+    expected = f"Linux Health Checker smoke release: {candidate.name}\n" if smoke else ""
+    assert capsys.readouterr().out == expected
 
 
 def test_reject_incomplete_artifact_before_migration(release):
@@ -178,7 +263,6 @@ def test_link_switch_leaves_old_target_on_error(tmp_path):
 
 def test_launcher_pins_release_before_exec(release, monkeypatch):
     import runpy
-    from pathlib import Path
 
     source, root = release
     update(source, root, install=True)

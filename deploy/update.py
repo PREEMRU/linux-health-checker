@@ -21,10 +21,10 @@ def read_revision(release):
     return revision
 
 
-def run_smoke_check(release_dir):
+def run_smoke_check(release_dir, release):
     try:
         result = subprocess.run(
-            ["bash", "deploy/smoke_check.sh"],
+            ["bash", "deploy/smoke_check.sh", release.name],
             cwd=release_dir,
             timeout=45,
             check=False,
@@ -35,13 +35,16 @@ def run_smoke_check(release_dir):
     return result.returncode == 0
 
 
-def publish_file(source, target):
-    if target.exists() or target.is_symlink():
+def publish_file(source, target, *, replace=False):
+    if not replace and (target.exists() or target.is_symlink()):
         return
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         staged = Path(directory) / target.name
         shutil.copyfile(source, staged)
         staged.chmod(0o644)
+        if replace:
+            staged.replace(target)
+            return
         try:
             os.link(staged, target)
         except FileExistsError:
@@ -108,7 +111,7 @@ def activate_release(source, root, *, install=False):
 
     candidate = stage_release(source, root, revision=revision)
     publish_file(package / "config.toml", root / "config.toml")
-    publish_file(Path(__file__).with_name("launcher.py"), launcher)
+    publish_file(Path(__file__).with_name("launcher.py"), launcher, replace=True)
     if install:
         switch_link(current, candidate)
         switch_link(entry, launcher)
@@ -122,18 +125,21 @@ def activate_release(source, root, *, install=False):
         switch_link(current, previous)
         switch_link(entry, launcher)
 
-    switch_link(current, candidate)
-    if run_smoke_check(source):
+    smoke_candidate = root / "smoke-candidate"
+    switch_link(smoke_candidate, candidate)
+    try:
+        passed = run_smoke_check(source, candidate)
+    finally:
+        smoke_candidate.unlink(missing_ok=True)
+
+    if passed:
+        switch_link(current, candidate)
         return
 
-    print("Smoke check failed. Restoring previous release.", file=sys.stderr)
-    try:
-        switch_link(current, previous)
-    except OSError as exc:
-        sys.exit(f"Rollback failed: {exc}. Previous release kept at {previous}")
-    if not run_smoke_check(source):
-        sys.exit(f"Previous release restored at {previous}, but its smoke check failed.")
-    sys.exit("Deployment failed. Previous release restored and verified.")
+    print("Candidate smoke check failed. Checking the active release.", file=sys.stderr)
+    if not run_smoke_check(source, previous):
+        sys.exit(f"Previous release remains active at {previous}, but its smoke check failed.")
+    sys.exit("Deployment failed. Previous release remains active and verified.")
 
 
 def update(source, root, *, install=False, expected_current=None):
@@ -141,6 +147,7 @@ def update(source, root, *, install=False, expected_current=None):
     lock_path = root / ".deploy.lock"
     with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDONLY, 0o644), "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        (root / "smoke-candidate").unlink(missing_ok=True)
         if expected_current is not None and (root / "current").resolve(strict=True) != expected_current:
             sys.exit("The active release changed while downloading. Run lhc update again.")
         activate_release(source, root, install=install)

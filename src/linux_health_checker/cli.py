@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from linux_health_checker import METRICS
+from linux_health_checker import METRICS, __version__
 from linux_health_checker.checks.cpu import diagnose_cpu
 from linux_health_checker.checks.disk import diagnose_disk
 from linux_health_checker.checks.http import diagnose_http
@@ -146,6 +146,8 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Linux Server Health Checker"
     )
+
+    parser.add_argument("--version", action="version", version=f"Linux Health Checker {__version__}")
 
     parser.add_argument(
         "--config",
