@@ -131,6 +131,10 @@ def check_report(before, after, config=None, *, expected_release=None):
         if markers != [f"Linux Health Checker smoke release: {expected_release}"]:
             sys.exit(f"Smoke report does not identify the expected release: {expected_release}")
 
+    for line in lines:
+        if line.startswith("Could not update history "):
+            sys.exit(f"Smoke check failed: {line}")
+
     if "=== SERVER HEALTH REPORT ===" not in lines:
         check_json_report(lines, config)
         return

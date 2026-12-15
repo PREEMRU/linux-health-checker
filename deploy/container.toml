@@ -1,0 +1,6 @@
+# The container has no systemd. An empty table disables the default SSH check.
+[services]
+
+# Measure the filesystem containing this directory.
+[disk]
+path = "/"

@@ -18,6 +18,19 @@ def scan(path, **options):
     return disk.scan_disk(str(path), info.st_dev, info.st_ino, **options)
 
 
+def test_disk_diagnostic_and_summary_agree_with_reserved_blocks(tmp_path, monkeypatch):
+    stats = SimpleNamespace(
+        f_blocks=100, f_bfree=13, f_bavail=8, f_frsize=4096,
+        f_files=100, f_ffree=20, f_favail=20,
+    )
+    monkeypatch.setattr(os, "statvfs", lambda _: stats)
+    space = disk.diagnose_disk(tmp_path)["space"]
+    assert space["total_bytes"] == 100 * 4096
+    assert space["available_bytes"] == 8 * 4096
+    assert space["usage_percent"] == health.get_disk_usage(tmp_path) == 91.58
+    assert health.get_status(space["usage_percent"]) == "CRITICAL"
+
+
 def test_scan_ranks_allocated_space_and_skips_links(tmp_path):
     large = tmp_path / "large"
     large.mkdir()

@@ -98,7 +98,7 @@ def test_cpu_cli_exit_status(result, arguments, tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.toml"
     config.write_text("[cpu]\ncritical = 90\n")
     state = tmp_path / "status.json"
-    monkeypatch.setattr(health, "diagnose_cpu", lambda: result)
+    monkeypatch.setattr(health, "diagnose_cpu", lambda _proc: result)
     monkeypatch.setattr(sys, "argv", [
         "linux-health-checker", "--config", str(config), "--state-file", str(state), "--format", "json", *arguments,
     ])

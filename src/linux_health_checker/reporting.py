@@ -46,10 +46,10 @@ def render_pretty(report, *, color):
     overall = format_status(report["overall"], color)
     uptime = format_uptime(report["uptime_seconds"])
     load = format_load(report["load_average"])
-    lines = [
-        f"Linux Health Checker · {report['hostname']} · {overall}",
-        f"Uptime {uptime}  |  Load (1/5/15 min) {load}",
-    ]
+    lines = [f"Linux Health Checker · {report['hostname']} · {overall}"]
+    if incomplete := report.get("incomplete_checks"):
+        lines.append(f"Incomplete checks: {', '.join(incomplete)}")
+    lines.append(f"Uptime {uptime}  |  Load (1/5/15 min) {load}")
     attention = []
 
     def add_check(label, detail, status):
@@ -108,6 +108,8 @@ def render_report(report, output_format, *, color=False):
         for name, result in report["http"].items():
             lines.append(f"    {name} {result['code'] or 'N/A'} [{result['status']}]{http_note(result)}")
     lines.extend(["=== OVERALL ===", f"    Status: {report['overall']}"])
+    if incomplete := report.get("incomplete_checks"):
+        lines.append(f"    Incomplete checks: {', '.join(incomplete)}")
     return "\n".join(lines)
 
 

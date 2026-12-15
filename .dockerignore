@@ -1,0 +1,8 @@
+**
+!src/linux_health_checker/
+src/linux_health_checker/*
+!src/linux_health_checker/checks/
+src/linux_health_checker/checks/*
+!src/linux_health_checker/**/*.py
+!deploy/container.toml
+**/__pycache__/

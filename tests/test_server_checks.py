@@ -83,7 +83,7 @@ def test_configured_checks(tmp_path, monkeypatch, capsys, fmt, enabled):
         '[http]\nurls = ["https://example.test/health"]\n'
     )
     settings = health.load_config(config)
-    monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
+    monkeypatch.setattr(health, "get_cpu_usage", lambda _proc: 10)
     with (
         patch("linux_health_checker.cli.check_service", return_value=True) as service,
         patch("linux_health_checker.cli.diagnose_http", return_value={"code": 503, "status": "DOWN"}),
@@ -127,7 +127,7 @@ def test_http_name(tmp_path, monkeypatch, capsys, fmt):
     url = "https://example.test/long/health/path"
     config.write_text(f'[services]\n[http.urls]\n"Мой API" = "{url}"\n')
     settings = health.load_config(config)
-    monkeypatch.setattr(health, "get_cpu_usage", lambda: 10)
+    monkeypatch.setattr(health, "get_cpu_usage", lambda _proc: 10)
     state = tmp_path / "state.json"
     results = [{"code": 200, "status": "UP"}, {"code": 503, "status": "DOWN"}]
     with patch("linux_health_checker.cli.diagnose_http", side_effect=results) as request:

@@ -4,11 +4,13 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 import tempfile
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,6 +20,7 @@ from linux_health_checker.checks.disk import diagnose_disk
 from linux_health_checker.checks.http import diagnose_http
 from linux_health_checker.checks.memory import diagnose_ram
 from linux_health_checker.checks.services import check_service
+from linux_health_checker.history import History, parse_history
 from linux_health_checker.metrics import (
     get_cpu_usage,
     get_disk_usage,
@@ -34,6 +37,8 @@ from linux_health_checker.reporting import (
     render_ram_diagnostic,
     render_report,
 )
+from linux_health_checker.runtime import proc_directory, state_directory
+from linux_health_checker.watch import run_watch, watch_stop
 
 METRIC_EXIT_CODES = {"OK": 0, "WARNING": 1, "CRITICAL": 2, "UNKNOWN": 3}
 SERVICE_STATUS = {True: "ACTIVE", False: "INACTIVE", None: "ERROR"}
@@ -57,6 +62,12 @@ def get_exit_code(status: str) -> int:
     return METRIC_EXIT_CODES[status]
 
 
+def overall_exit_code(codes):
+    codes = set(codes)
+    critical = METRIC_EXIT_CODES["CRITICAL"]
+    return critical if critical in codes else max(codes)
+
+
 def valid_unit(name):
     return re.fullmatch(r"[a-zA-Z0-9_:@.][a-zA-Z0-9_:@.\\-]*", name) is not None
 
@@ -65,6 +76,7 @@ def load_config(path: Path):
     with path.open("rb") as file:
         settings = tomllib.load(file)
 
+    history = parse_history(settings.pop("history", {}))
     services = settings.pop("services", None)
     if services is not None:
         if "ssh" in settings or not isinstance(services, dict):
@@ -139,6 +151,7 @@ def load_config(path: Path):
             raise ValueError(f"http.affects_overall references unknown check {name!r}")
         if affects_overall is not True and affects_overall is not False:
             raise ValueError(f"http.affects_overall for {name!r} must be true or false")
+    defaults["history"] = history
     return defaults
 
 
@@ -147,6 +160,11 @@ def parse_args():
         description="Linux Server Health Checker"
     )
 
+    parser.add_argument("command", nargs="?", choices=("watch",), help="Run continuous monitoring")
+    parser.add_argument(
+        "--interval", type=int, metavar="SECONDS",
+        help="Watch delay after each report (1–86400 seconds, default: 300)",
+    )
     parser.add_argument("--version", action="version", version=f"Linux Health Checker {__version__}")
 
     parser.add_argument(
@@ -209,11 +227,21 @@ def parse_args():
         help="Save statuses and write status changes to stderr",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+
+    if args.command == "watch":
+        if args.diagnose is not None or args.diagnose_disk or args.diagnose_ram or args.diagnose_cpu:
+            parser.error("watch cannot be combined with diagnostics")
+        if args.interval is None:
+            args.interval = 300
+        elif not 1 <= args.interval <= 86400:
+            parser.error("--interval must be between 1 and 86400 seconds")
+    elif args.interval is not None:
+        parser.error("--interval requires watch")
 
     try:
         config = load_config(args.config)
-    except (OSError, ValueError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         parser.exit(4, f"{parser.prog}: could not load config {args.config}: {exc}\n")
 
     args.thresholds = {}
@@ -224,6 +252,10 @@ def parse_args():
             parser.error(f"{metric} thresholds must satisfy 0 <= warning < critical <= 100")
         args.thresholds[metric] = (warning, critical)
 
+    try:
+        args.proc = proc_directory()
+    except ValueError as exc:
+        parser.error(str(exc))
     args.disk_path = config["disk"]["path"]
     args.services = config["services"]
     args.http = config["http"]
@@ -241,11 +273,17 @@ def parse_args():
             parser.error(f"unknown HTTP check {args.diagnose!r}; configured checks: {available}")
         return args
 
-    if (args.track_status or config["state"]["track_status"]) and args.state_file is None:
-        state_dir = Path(os.getenv("XDG_STATE_HOME") or "")
-        if not state_dir.is_absolute():
-            state_dir = Path.home() / ".local" / "state"
-        args.state_file = state_dir / "linux-health-checker" / "status.json"
+    track_default = (args.track_status or config["state"]["track_status"]) and args.state_file is None
+    args.history = None
+    if track_default or config["history"] is not None:
+        try:
+            directory = state_directory()
+        except ValueError as exc:
+            parser.error(str(exc))
+        if track_default:
+            args.state_file = directory / "status.json"
+        if config["history"] is not None:
+            args.history = History(directory / "history.db", config["history"])
 
     return args
 
@@ -303,19 +341,19 @@ def write_status_changes(state_file: Path, statuses: dict[str, str]) -> None:
                 }, ensure_ascii=False), file=sys.stderr)
 
 
-def collect_report(warning, critical, thresholds, disk_path, services, http_checks):
+def collect_report(warning, critical, thresholds, disk_path, services, http_checks, *, proc=Path("/proc")):
     if http_checks is None:
         http_checks = {"urls": {}, "timeout": 3}
     report = {
         "hostname": socket.gethostname(),
-        "uptime_seconds": get_uptime(),
-        "load_average": get_load_average(),
+        "uptime_seconds": get_uptime(proc),
+        "load_average": get_load_average(proc),
     }
     usages = {
-        "cpu": get_cpu_usage(),
-        "ram": get_memory_usage(),
+        "cpu": get_cpu_usage(proc),
+        "ram": get_memory_usage(proc),
         "disk": get_disk_usage(disk_path),
-        "swap": get_swap_usage(),
+        "swap": get_swap_usage(proc),
         "inodes": get_inode_usage(disk_path),
     }
     statuses = {}
@@ -361,8 +399,9 @@ def collect_report(warning, critical, thresholds, disk_path, services, http_chec
             report["http"][name] = check
             statuses[f"http:{name}"] = result["status"]
 
-    overall_code = max(codes)
+    overall_code = overall_exit_code(codes)
     report["overall"] = next(name for name, code in METRIC_EXIT_CODES.items() if code == overall_code)
+    report["incomplete_checks"] = [name for name, status in statuses.items() if status in {"UNKNOWN", "ERROR"}]
     return report, statuses, overall_code
 
 
@@ -375,24 +414,56 @@ def report_color_enabled(output_format):
     )
 
 
-def main(
+def run_once(
     warning=80, critical=90, *, output_format="text", state_file=None,
-    thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None,
-):
+    thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None, proc=Path("/proc"),
+    history: History | None = None,
+) -> int:
     if services is None:
         services = [ssh_unit]
     report, statuses, overall_code = collect_report(
-        warning, critical, thresholds, disk_path, services, http_checks,
+        warning, critical, thresholds, disk_path, services, http_checks, proc=proc,
     )
-    print(render_report(report, output_format, color=report_color_enabled(output_format)))
+    if history is not None:
+        finished_at_us = time.time_ns() // 1_000
+    print(render_report(report, output_format, color=report_color_enabled(output_format)), flush=True)
 
+    state_failed = False
     if state_file is not None:
         try:
             write_status_changes(state_file, statuses)
         except (OSError, ValueError) as exc:
             print(f"Could not update state {state_file}: {exc}", file=sys.stderr)
-            sys.exit(4)
-    sys.exit(overall_code)
+            state_failed = True
+    if history is not None:
+        try:
+            warning_message = history.record(report, finished_at_us)
+            if warning_message:
+                print(f"History {history.path}: {warning_message}", file=sys.stderr)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Could not update history {history.path}: {exc}", file=sys.stderr)
+    return 4 if state_failed else overall_code
+
+
+def main(
+    warning=80, critical=90, *, output_format="text", state_file=None,
+    thresholds=None, disk_path="/", ssh_unit="ssh", services=None, http_checks=None, proc=Path("/proc"),
+    history: History | None = None,
+):
+    code = run_once(
+        warning,
+        critical,
+        output_format=output_format,
+        state_file=state_file,
+        thresholds=thresholds,
+        disk_path=disk_path,
+        ssh_unit=ssh_unit,
+        services=services,
+        http_checks=http_checks,
+        proc=proc,
+        history=history,
+    )
+    sys.exit(code)
 
 
 def diagnose_resource(args):
@@ -401,12 +472,12 @@ def diagnose_resource(args):
             resource = "CPU"
             fields = (("cpu", "cpu"),)
             renderer = render_cpu_diagnostic
-            diagnostic = diagnose_cpu()
+            diagnostic = diagnose_cpu(args.proc)
         elif args.diagnose_ram:
             resource = "RAM"
             fields = (("ram", "ram"), ("swap", "swap"))
             renderer = render_ram_diagnostic
-            diagnostic = diagnose_ram()
+            diagnostic = diagnose_ram(args.proc)
         else:
             resource = "disk"
             fields = (("space", "disk"), ("inodes", "inodes"))
@@ -419,7 +490,7 @@ def diagnose_resource(args):
     for field, metric in fields:
         result = diagnostic[field]
         result["status"] = get_status(result["usage_percent"], *args.thresholds[metric])
-    code = max(get_exit_code(diagnostic[field]["status"]) for field, _ in fields)
+    code = overall_exit_code(get_exit_code(diagnostic[field]["status"]) for field, _ in fields)
     print(renderer(diagnostic, args.format, color=report_color_enabled(args.format)))
     return code
 
@@ -434,11 +505,17 @@ def cli():
         print(render_http_diagnostic(args.diagnose, diagnostic, args.format))
         return 0 if diagnostic["status"] == "UP" else 2
 
-    main(
-        output_format=args.format,
-        state_file=args.state_file,
-        thresholds=args.thresholds,
-        disk_path=args.disk_path,
-        services=args.services,
-        http_checks=args.http,
-    )
+    report_options = {
+        "output_format": args.format,
+        "state_file": args.state_file,
+        "thresholds": args.thresholds,
+        "disk_path": args.disk_path,
+        "proc": args.proc,
+        "services": args.services,
+        "http_checks": args.http,
+        "history": args.history,
+    }
+    if args.command == "watch":
+        with watch_stop() as (stopped, wait):
+            return run_watch(partial(run_once, **report_options), args.interval, stopped, wait)
+    main(**report_options)

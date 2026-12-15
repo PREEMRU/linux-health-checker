@@ -5,6 +5,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+from linux_health_checker.metrics import disk_space
+
 
 def scan_disk(path, device, inode, *, timeout=5, entry_limit=100_000, top=5):
     """Rank the allocated space found below path on the same filesystem."""
@@ -90,16 +92,9 @@ def diagnose_disk(path):
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"Expected a directory: {path}")
     stats = os.statvfs(path)
-    total = stats.f_blocks * stats.f_frsize
-    used = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
     return {
         "path": str(path),
-        "space": {
-            "used_bytes": used,
-            "available_bytes": stats.f_bavail * stats.f_frsize,
-            "total_bytes": total,
-            "usage_percent": round(100 * used / total, 2) if total else None,
-        },
+        "space": disk_space(stats),
         "inodes": {
             "used": stats.f_files - stats.f_ffree,
             "available": stats.f_favail,

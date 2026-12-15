@@ -91,8 +91,7 @@ def test_ram_cli(proc, monkeypatch, capsys, mode):
     config = proc / "config.toml"
     config.write_text('[ram]\nwarning = 80\ncritical = 90\n')
     state = proc / "status.json"
-    diagnose_fixture = memory.diagnose_ram
-    monkeypatch.setattr(health, "diagnose_ram", lambda: diagnose_fixture(proc))
+    monkeypatch.setenv("LINUX_HEALTH_CHECKER_PROC_ROOT", str(proc))
     monkeypatch.setattr(
         sys, "argv",
         ["linux-health-checker", "--config", str(config), "--state-file", str(state), "--format", "json", *mode],

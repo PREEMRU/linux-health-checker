@@ -1,5 +1,4 @@
 import os
-import shutil
 import time
 from pathlib import Path
 
@@ -15,14 +14,14 @@ def read_cpu_stats(path="/proc/stat"):
         return None
 
 
-def get_cpu_usage():
-    first = read_cpu_stats()
+def get_cpu_usage(proc=Path("/proc")):
+    first = read_cpu_stats(proc / "stat")
 
     if first is None:
         return None
 
     time.sleep(1)
-    second = read_cpu_stats()
+    second = read_cpu_stats(proc / "stat")
 
     if second is None:
         return None
@@ -40,11 +39,11 @@ def calculate_cpu_usage(first, second):
     return round(100 * (1 - idle_delta / total_delta), 2)
 
 
-def get_memory_usage():
+def get_memory_usage(proc=Path("/proc")):
     memtotal = None
     memav = None
     try:
-        with open("/proc/meminfo", "r") as file:
+        with open(proc / "meminfo", "r") as file:
             for line in file:
                 if line.startswith("MemTotal"):
                     memtotal = int(line.split()[1])
@@ -61,36 +60,46 @@ def get_memory_usage():
         return None
 
 
+def disk_space(stats):
+    used = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+    available = max(0, stats.f_bavail) * stats.f_frsize
+    usable = used + available
+    return {
+        "used_bytes": used,
+        "available_bytes": available,
+        "total_bytes": stats.f_blocks * stats.f_frsize,
+        "usage_percent": round(100 * used / usable, 2) if usable > 0 and used >= 0 else None,
+    }
+
+
 def get_disk_usage(path="/"):
     try:
-        disk = shutil.disk_usage(path)
-
-        if disk.total == 0:
-            return None
-
-        return round(100 * disk.used / disk.total, 2)
+        return disk_space(os.statvfs(path))["usage_percent"]
     except OSError:
         return None
 
 
-def get_uptime():
+def get_uptime(proc=Path("/proc")):
     try:
-        return int(float(Path("/proc/uptime").read_text().split()[0]))
+        return int(float((proc / "uptime").read_text().split()[0]))
     except (OSError, ValueError, IndexError, OverflowError):
         return None
 
 
-def get_load_average():
+def get_load_average(proc=Path("/proc")):
     try:
-        return list(os.getloadavg())
-    except OSError:
+        if proc == Path("/proc"):
+            return list(os.getloadavg())
+        fields = (proc / "loadavg").read_text().split()
+        return [float(fields[i]) for i in range(3)]
+    except (OSError, ValueError, IndexError):
         return None
 
 
-def get_swap_usage():
+def get_swap_usage(proc=Path("/proc")):
     try:
         values = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
+        for line in (proc / "meminfo").read_text().splitlines():
             if line.startswith(("SwapTotal:", "SwapFree:")):
                 key, value, *_ = line.split()
                 values[key] = int(value)

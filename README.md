@@ -4,6 +4,8 @@
 
 Linux Health Checker показывает время работы сервера, среднюю нагрузку, загрузку CPU, использование RAM, диска, swap и inode. Он проверяет выбранные юниты systemd и доступность HTTP-сервисов. Утилита выводит отчёт в терминал или journal и поддерживает диагностику CPU, RAM, диска и HTTP.
 
+Для разовой проверки без установки на сервер доступен [запуск в Docker](docs/docker.md).
+
 ## Быстрый старт на Ubuntu
 
 Нужна Ubuntu с работающим systemd, системным Python 3.11 или новее, `curl` и доступом к `sudo`. Выполните одну команду на машине, которую хотите проверять.
@@ -49,7 +51,7 @@ make lint
 
 ```bash
 uv build
-uv tool install ./dist/linux_health_checker-0.1.0-py3-none-any.whl
+uv tool install ./dist/linux_health_checker-1.0.0-py3-none-any.whl
 linux-health-checker --help
 ```
 

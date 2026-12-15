@@ -92,7 +92,7 @@ def diagnose_cpu(proc=Path("/proc"), *, interval=1):
     timed_out = first_timed_out or second_timed_out
     return {
         "cpu": {"usage_percent": calculate_cpu_usage(first_system, second_system)},
-        "load_average": get_load_average(),
+        "load_average": get_load_average(proc),
         "sample_seconds": round(elapsed, 2),
         "processes": {
             "complete": not timed_out and unreadable == 0,

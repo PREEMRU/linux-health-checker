@@ -1,6 +1,6 @@
 [project]
 name = "linux-health-checker"
-version = "0.1.0"
+version = "1.0.0"
 description = "Linux resource and service monitoring with on-demand diagnostics"
 readme = "README.md"
 requires-python = ">=3.11"

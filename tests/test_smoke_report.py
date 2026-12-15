@@ -1,8 +1,11 @@
 import json
+import sys
+import tomllib
 
 import pytest
 
 from deploy.check_smoke_report import check_report, read_runs
+from linux_health_checker import METRICS, cli
 
 
 def test_json_report_with_status_event():
@@ -48,6 +51,46 @@ def test_new_report_from_journal(tmp_path):
     ]
     journal.write_text("\n".join(json.dumps(entry) for entry in entries))
     check_report({"old": []}, read_runs(journal))
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+@pytest.mark.parametrize("history_enabled", [True, False], ids=["unwritable-history", "disabled-history"])
+def test_smoke_history_write_failure(tmp_path, monkeypatch, capsys, output_format, history_enabled):
+    history_path = tmp_path / "history.db"
+    history_path.mkdir()  # A directory at the database path forces a real SQLite error.
+    config = tmp_path / "config.toml"
+    config.write_text(f"[services]\n[history]\nenabled = {str(history_enabled).lower()}\n")
+    monkeypatch.setenv("LINUX_HEALTH_CHECKER_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("LINUX_HEALTH_CHECKER_STATE_FILE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["lhc", "--config", str(config), "--format", output_format])
+    report = {
+        "hostname": "test-host", "uptime_seconds": None, "load_average": None,
+        "overall": "OK", "services": {}, "http": {},
+        **{name: {"usage_percent": 1, "status": "OK"} for name in METRICS},
+    }
+    monkeypatch.setattr(cli, "collect_report", lambda *args, **kwargs: (report, {}, 0))
+    with pytest.raises(SystemExit) as checker:
+        cli.cli()
+    assert checker.value.code == 0
+    captured = capsys.readouterr()
+
+    before = {"old": ["Could not update history /old/history.db: database is locked"]}
+    after_journal = tmp_path / "after.json"
+    marker = "Linux Health Checker smoke release: release-new"
+    messages = [marker, captured.out, *captured.err.splitlines()]
+    entries = [{"_SYSTEMD_INVOCATION_ID": "old", "MESSAGE": before["old"][0]}]
+    entries.extend({"_SYSTEMD_INVOCATION_ID": "new", "MESSAGE": message} for message in messages)
+    after_journal.write_text("\n".join(json.dumps(entry) for entry in entries))
+    after = read_runs(after_journal)
+    smoke_config = tomllib.loads(config.read_text())
+    if history_enabled:
+        with pytest.raises(SystemExit, match="Smoke check failed: Could not update history") as smoke:
+            check_report(before, after, smoke_config, expected_release="release-new")
+        assert str(history_path) in str(smoke.value)
+    else:
+        assert captured.err == ""
+        check_report(before, after, smoke_config, expected_release="release-new")
+        assert history_path.is_dir()
 
 
 @pytest.mark.parametrize("value", ["None% [UNKNOWN]", "N/A [UNKNOWN]"])

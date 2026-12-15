@@ -28,8 +28,10 @@ def report():
 
 
 def test_pretty_sections_and_attention(report):
+    report["incomplete_checks"] = ["swap"]
     output = render_report(report, "pretty")
     assert output.startswith("Linux Health Checker · ubuntu-lab · CRITICAL\n")
+    assert "Incomplete checks: swap" in output
     assert "Uptime 1d 2h 0m  |  Load (1/5/15 min) 0.20 0.30 0.40" in output
     assert "Disk  94%  [CRITICAL]" in output
     assert "ssh.service  [ACTIVE]" in output
@@ -62,7 +64,7 @@ def test_pretty_omits_empty_sections(report):
     (True, False, "dumb", False),
 ])
 def test_pretty_cli_colors_and_exit(report, tty, no_color, term, colored, monkeypatch, capsys):
-    monkeypatch.setattr(health, "collect_report", lambda *args: (report, {}, 2))
+    monkeypatch.setattr(health, "collect_report", lambda *args, **kwargs: (report, {}, 2))
     monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
     monkeypatch.setenv("TERM", term)
     if no_color:
